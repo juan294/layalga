@@ -4,10 +4,11 @@ Help guests and hosts arrange stays in a shared home.
 
 [![CI](https://github.com/juan294/layalga/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/juan294/layalga/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+[![CodeQL](https://github.com/juan294/layalga/actions/workflows/codeql.yml/badge.svg?branch=develop)](https://github.com/juan294/layalga/actions/workflows/codeql.yml)
 
 Guests describe their trip in English or Spanish, compare dates and rooms, and send a stay request. Either host can confirm it or send a private invitation. Both routes lead to the same visit, calendar, and follow-up reminders.
 
-<a href="https://chapa.thecreativetoken.com/u/juan294"><img src="https://chapa.thecreativetoken.com/u/juan294/badge.svg" alt="Juan González’s Chapa impact badge" width="360" /></a>
+<a href="https://chapa.thecreativetoken.com/u/juan294"><img src="https://chapa.thecreativetoken.com/u/juan294/badge.svg" alt="Juan González’s Chapa impact badge" width="100%" /></a>
 
 ## Get started
 
