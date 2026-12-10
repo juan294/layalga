@@ -329,7 +329,14 @@ ask_deployment && vercel redeploy "$current" --target production --scope thecrea
 
 Proof. Steps 4 and 5 need the dedicated pilot Google account of G6, signed in on `$APP` in the browser that `open` uses: a host account sees the host refusal first.
 
-1. `POST $APP/api/mcp` without a token answers 401 with `WWW-Authenticate: Bearer resource_metadata="https://layalga.thecreativetoken.com/.well-known/oauth-protected-resource/api/mcp", scope="openid"`.
+1. An `initialize` request without a token answers 401 with `WWW-Authenticate: Bearer resource_metadata="https://layalga.thecreativetoken.com/.well-known/oauth-protected-resource/api/mcp", scope="openid"`. Send a JSON body: the endpoint checks the method, the Origin, the content type and the body before the token (`src/mcp/server.ts`), so a POST without a body answers 400 and proves nothing about the token.
+
+   ```bash
+   curl -sS -D - -o /dev/null -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+     --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
+     "$APP/api/mcp" | grep -iE '^(HTTP|www-authenticate)'
+   ```
+
 2. Both metadata URLs answer JSON with `resource` `https://layalga.thecreativetoken.com/api/mcp` and one authorization server, `$AUTH_URL`.
 3. `curl -sS "$APP/api/health" | jq .status` is `"ok"`. A `degraded` answer with key `APP_URL` means that `APP_URL` does not match the token audience.
 4. Consent refuses the disabled Claude client. After **Continue**, the page says "This assistant cannot connect":
