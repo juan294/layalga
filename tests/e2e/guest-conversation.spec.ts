@@ -7,6 +7,7 @@ import { decideRequestedStay } from "../../src/core/booking/decide-stay-request"
 import en from "../../messages/en.json" with { type: "json" };
 import es from "../../messages/es.json" with { type: "json" };
 import { evidencePath } from "./helpers/evidence";
+import { pageStatus } from "./helpers/page-status";
 import { test } from "./helpers/household";
 import { createFixtureRequester } from "./helpers/requester";
 
@@ -163,7 +164,7 @@ for (const [locale, copy, device] of [
         await page.unroute("**/en/requests/review");
         await submit();
       }
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(pageStatus(page)).toHaveText(
         copy.StayRequests.status.pending,
       );
       const receipt = new URL(page.url()).pathname;

@@ -1,6 +1,7 @@
 import en from "../../messages/en.json" with { type: "json" };
 import type { PublicStayOption } from "../../src/core/booking/public-stay-search";
 import { createFixtureRequester } from "./helpers/requester";
+import { pageStatus } from "./helpers/page-status";
 import { clickAndWaitForPost } from "./helpers/async-actions";
 import { expect, type Page } from "@playwright/test";
 
@@ -391,9 +392,7 @@ test("public preparation and private receipt tools follow the exact visible sele
     await expect(send).toBeVisible();
     await expectRegisteredTools(page, []);
     await send.click();
-    await expect(page.getByRole("status")).toHaveText(
-      en.StayRequests.status.pending,
-    );
+    await expect(pageStatus(page)).toHaveText(en.StayRequests.status.pending);
     await expectRegisteredTools(page, [status]);
     expect(await executeWebMcpTool(page, status, {})).toEqual({
       status: "pending",
