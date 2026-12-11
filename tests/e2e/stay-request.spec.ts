@@ -6,6 +6,7 @@ import { submitStayRequest } from "../../src/core/booking/stay-requests";
 import en from "../../messages/en.json" with { type: "json" };
 import es from "../../messages/es.json" with { type: "json" };
 import { test } from "./helpers/household";
+import { pageStatus } from "./helpers/page-status";
 import { createFixtureRequester } from "./helpers/requester";
 
 test.use({ householdOptions: { parties: [] } });
@@ -78,7 +79,7 @@ test("first-time guest reviews an exact stay, returns after cancelled login, sen
       await household.db`select count(*)::int as n from public.stay_requests where home_id=${household.homeId}`;
     expect(before!.n).toBe(0);
     await page.getByRole("button", { name: en.StayRequests.send }).click();
-    await expect(page.getByRole("status")).toContainText(
+    await expect(pageStatus(page)).toContainText(
       en.StayRequests.status.pending,
     );
     const path = new URL(page.url()).pathname;
@@ -98,7 +99,7 @@ test("first-time guest reviews an exact stay, returns after cancelled login, sen
       occupancy: 0,
     });
     await page.goto(path.replace("/en/", "/es/"));
-    await expect(page.getByRole("status")).toContainText(
+    await expect(pageStatus(page)).toContainText(
       es.StayRequests.status.pending,
     );
     const terms = page.getByRole("region", { name: es.StayRequests.terms });
@@ -225,9 +226,7 @@ test.describe("before hydration", () => {
         return route.abort();
       });
       await page.goto(path);
-      await expect(page.getByRole("status")).toHaveText(
-        es.StayRequests.status.pending,
-      );
+      await expect(pageStatus(page)).toHaveText(es.StayRequests.status.pending);
       expect(blockedChunks).toBeGreaterThan(0);
       const nativePost = page.waitForResponse(
         (response) =>
@@ -238,7 +237,7 @@ test.describe("before hydration", () => {
         .getByRole("button", { name: es.StayRequests.withdraw })
         .click();
       expect((await nativePost).status()).toBe(303);
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(pageStatus(page)).toHaveText(
         es.StayRequests.status.withdrawn,
       );
       await expect(page).toHaveURL(new RegExp(path + "$"));
