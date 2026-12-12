@@ -8,6 +8,7 @@ import {
   customFetch,
   exportJWK,
   generateKeyPair,
+  type JWK,
 } from "jose";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -31,12 +32,13 @@ const unreachable = postgres("postgresql://nobody@127.0.0.1:1/none", {
   connect_timeout: 1,
 });
 let keys: Awaited<ReturnType<typeof generateKeyPair>>;
+let current: JWK;
 let deps: AssistantBearerDeps;
 const fetchUser = vi.fn();
 
 beforeAll(async () => {
   keys = await generateKeyPair("ES256");
-  const jwk = {
+  current = {
     ...(await exportJWK(keys.publicKey)),
     alg: "ES256",
     kid: "current",
@@ -46,7 +48,7 @@ beforeAll(async () => {
     database: unreachable,
     clock: new FakeClock(NOW),
     supabase: { url: SUPABASE_URL, key: "publishable" },
-    jwks: createLocalJWKSet({ keys: [jwk] }),
+    jwks: createLocalJWKSet({ keys: [current] }),
     fetch: fetchUser,
   };
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -286,6 +288,79 @@ describe("resolveAssistant before the database", () => {
     expect(await resolve(`Bearer ${await sign()}`, { jwks })).toBe(
       "unavailable_database",
     );
+  });
+
+  it("refreshes the trusted ES256 keys across overlap, outage and retirement", async ({
+    onTestFinished,
+  }) => {
+    const clock = new FakeClock(NOW);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+    const advance = (ms: number) => {
+      clock.advance(ms);
+      vi.setSystemTime(clock.now());
+    };
+    vi.setSystemTime(clock.now());
+
+    const next = await generateKeyPair("ES256");
+    const replacement = {
+      ...(await exportJWK(next.publicKey)),
+      alg: "ES256",
+      kid: "next",
+    };
+    let published = [current];
+    let online = true;
+    const fetchKeys = vi.fn(async (url: string) => {
+      if (!online || url !== `${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)
+        return new Response(null, { status: 503 });
+      return Response.json({ keys: published });
+    });
+    vi.stubGlobal("fetch", fetchKeys);
+
+    // Stop at the first database read after successful verification.
+    const database = {
+      get $client(): never {
+        throw Object.assign(new Error("offline"), { code: "ECONNREFUSED" });
+      },
+    };
+    const check = (token: string) =>
+      resolve(`Bearer ${token}`, { database, clock, jwks: undefined });
+    const claims = { exp: seconds(1200) };
+    const first = await sign(claims);
+    const second = await sign(claims, {
+      key: next.privateKey,
+      kid: "next",
+    });
+    expect(await check(first)).toBe("unavailable_database");
+
+    published = [replacement, current];
+    advance(29_999);
+    expect(await check(second)).toBe("refused_token");
+    expect(fetchKeys).toHaveBeenCalledTimes(1);
+    advance(1);
+    expect(await check(second)).toBe("unavailable_database");
+    expect(await check(first)).toBe("unavailable_database");
+    expect(fetchKeys).toHaveBeenCalledTimes(2);
+    expect(await check(await sign(claims, { kid: "next" }))).toBe(
+      "refused_token",
+    );
+
+    // jose caches keys for ten minutes. Both tokens remain unexpired.
+    published = [replacement];
+    online = false;
+    advance(599_999);
+    expect(await check(first)).toBe("unavailable_database");
+    expect(fetchKeys).toHaveBeenCalledTimes(2);
+    advance(1);
+    expect(await check(second)).toBe("unavailable_keys");
+    expect(fetchKeys).toHaveBeenCalledTimes(3);
+    online = true;
+    expect(await check(second)).toBe("unavailable_database");
+    expect(await check(first)).toBe("refused_token");
+    expect(fetchKeys).toHaveBeenCalledTimes(4);
   });
 
   it("never asks Auth for a token that it cannot place", () => {
