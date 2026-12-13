@@ -310,11 +310,8 @@ async function releaseFailedRunWork(
   error: unknown,
 ): Promise<void> {
   const sql = sqlClient(deps.db);
-  const [ended] = await sql`
-    select id from public.runs where id = ${runId} and status = 'failed'
-  `;
-  if (!ended) return;
   if (task.task === "resume") {
+    // The row lock stops a retry from restarting this run during the release.
     await sql`
       update public.pending_decisions
       set application_error = ${error instanceof Error ? error.message : String(error)},
@@ -332,10 +329,18 @@ async function releaseFailedRunWork(
         and interrupt_id in ${sql(task.responses.map(({ interruptId }) => interruptId))}
         and status in ('approved', 'declined')
         and (applied_run_id is null or applied_run_id = ${runId})
+        and exists (
+          select 1 from public.runs
+          where id = ${runId} and status = 'failed' for share
+        )
     `;
   }
   if (task.task === "tick") {
-    await failDispatchedJob(deps.db, deps.clock.now(), task.jobId, runId);
+    const [ended] = await sql`
+      select id from public.runs where id = ${runId} and status = 'failed'
+    `;
+    if (ended)
+      await failDispatchedJob(deps.db, deps.clock.now(), task.jobId, runId);
   }
 }
 

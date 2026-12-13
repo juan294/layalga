@@ -16,7 +16,7 @@ All notable changes to L’Ayalga are documented in this file.
 ### Fixed
 
 - A worker that lost its lease on a run no longer releases the host decision, or fails the scheduled job, that the new owner of the run holds.
-- A run that fails before it starts to execute now releases its host decision or scheduled job at once.
+- A run that fails its authority check, before the agent starts, now releases its host decision or scheduled job at once.
 
 ## [2.6.0] - 2026-11-27
 
