@@ -293,7 +293,49 @@ async function runClaimedTask(
       run.claimToken,
       runtimeOf(deps),
     );
+    await releaseFailedRunWork(task, deps, run.id, sessionId, error);
     throw error;
+  }
+}
+
+/**
+ * Gives back the decision or job a run held, once that run has ended failed.
+ * A reclaimed or requeued run keeps its id, so its new owner still holds them.
+ */
+async function releaseFailedRunWork(
+  task: AgentTask,
+  deps: RunAgentDeps,
+  runId: string,
+  sessionId: string,
+  error: unknown,
+): Promise<void> {
+  const sql = sqlClient(deps.db);
+  const [ended] = await sql`
+    select id from public.runs where id = ${runId} and status = 'failed'
+  `;
+  if (!ended) return;
+  if (task.task === "resume") {
+    await sql`
+      update public.pending_decisions
+      set application_error = ${error instanceof Error ? error.message : String(error)},
+        applied_run_id = case
+          when applied_run_id = ${runId}
+            and not exists (
+              select 1 from public.audit_events
+              where kind = 'decision_applied'
+                and payload->>'pendingDecisionId' = public.pending_decisions.id::text
+            ) then null
+          else applied_run_id
+        end
+      where home_id = ${task.homeId}
+        and agent_session_id = ${sessionId}
+        and interrupt_id in ${sql(task.responses.map(({ interruptId }) => interruptId))}
+        and status in ('approved', 'declined')
+        and (applied_run_id is null or applied_run_id = ${runId})
+    `;
+  }
+  if (task.task === "tick") {
+    await failDispatchedJob(deps.db, deps.clock.now(), task.jobId, runId);
   }
 }
 
@@ -528,7 +570,6 @@ async function executeClaimedAgentTask(
       executedOn,
     );
   } catch (error) {
-    const summary = error instanceof Error ? error.message : String(error);
     await sql`
       update public.runs set status = 'failed', result = ${JSON.stringify({
         ...AGENT_EXECUTION_FAILURE,
@@ -545,28 +586,6 @@ async function executeClaimedAgentTask(
         where id = ${run.id} and status = 'running'
           and queue_claim_token = ${run.claimToken}
     `;
-    if (task.task === "resume") {
-      await sql`
-        update public.pending_decisions
-        set application_error = ${summary},
-          applied_run_id = case
-            when applied_run_id = ${run.id}
-              and not exists (
-                select 1 from public.audit_events
-                where kind = 'decision_applied'
-                  and payload->>'pendingDecisionId' = public.pending_decisions.id::text
-              ) then null
-            else applied_run_id
-          end
-        where agent_session_id = ${sessionId}
-          and interrupt_id in ${sql(task.responses.map(({ interruptId }) => interruptId))}
-          and status in ('approved', 'declined')
-          and (applied_run_id is null or applied_run_id = ${run.id})
-      `;
-    }
-    if (task.task === "tick") {
-      await failDispatchedJob(deps.db, deps.clock.now(), task.jobId, run.id);
-    }
     throw error;
   }
 }

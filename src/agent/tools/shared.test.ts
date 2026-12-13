@@ -74,17 +74,17 @@ describe("agent tool scope helpers", () => {
     ).resolves.toBe(homeId);
 
     mocks.sql.mockResolvedValueOnce([]);
-    await expect(homeIdForInvitation(deps({ homeId }), invitationId)).rejects.toThrow(
-      `Invitation not found: ${invitationId}`,
-    );
+    await expect(
+      homeIdForInvitation(deps({ homeId }), invitationId),
+    ).rejects.toThrow(`Invitation not found: ${invitationId}`);
     mocks.sql.mockResolvedValueOnce([{ home_id: homeId }]);
     await expect(
       homeIdForVisit(deps({ homeId, visitId: "outside" }), visitId),
     ).rejects.toThrow("Visit is outside the agent task scope");
     mocks.sql.mockResolvedValueOnce([{ home_id: otherHomeId }]);
-    await expect(homeIdForInvitation(deps({ homeId }), invitationId)).rejects.toThrow(
-      "Record is outside the agent task home",
-    );
+    await expect(
+      homeIdForInvitation(deps({ homeId }), invitationId),
+    ).rejects.toThrow("Record is outside the agent task home");
   });
 
   it("audits the current run and rejects an out-of-scope audit", async () => {

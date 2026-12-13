@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 import postgres from "postgres";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -6,8 +7,13 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { FakeClock } from "@/core/clock";
 
 import { NoopScheduler } from "./deps";
-import { runAgentTask } from "./run-task";
+import {
+  enqueueAgentTask,
+  executeQueuedAgentRun,
+  runAgentTask,
+} from "./run-task";
 import { ScriptedModel } from "./scripted-model";
+import { InterruptedModel } from "./test-support/interrupted-model";
 import type { AgentTask } from "./task";
 
 const url =
@@ -143,9 +149,7 @@ describe("interrupt and resume", () => {
     expect(resumed.summary).toContain(
       "| Special request | wheelchair access |",
     );
-    expect(resumed.summary).toContain(
-      "| Visit | Held pending confirmation |",
-    );
+    expect(resumed.summary).toContain("| Visit | Held pending confirmation |");
     expect(resumed.summary).not.toContain("without host escalation");
     expect(resumed.summary).not.toContain("No special requests");
     const visits = await sql<
@@ -224,14 +228,100 @@ describe("interrupt and resume", () => {
     );
     expect(declined.status).toBe("completed");
     expect(declined.summary).toContain("| Host review | Declined |");
-    expect(declined.summary).toContain(
-      "| Host note | not this weekend |",
-    );
+    expect(declined.summary).toContain("| Host note | not this weekend |");
     expect(
       await sql`select id from public.visits where invitation_id = ${declinedInvitationId}`,
     ).toHaveLength(0);
   }, 30_000);
+
+  it("keeps a reclaimed decision when the worker that lost its lease fails", async () => {
+    const { resume, decisionId } = await approvedResume();
+    const newClaimToken = randomUUID();
+    const model = new InterruptedModel(
+      () => sql`
+        update public.runs set queue_claim_token = ${newClaimToken}
+        where session_id = ${resume.sessionId} and status = 'running'
+      `,
+    );
+
+    // The session storage refuses a worker that no longer holds the claim.
+    await expect(runAgentTask(resume, deps(model))).rejects.toThrow(
+      "Failed to write",
+    );
+
+    const [reclaimed] = await sql<{ id: string }[]>`
+      select id from public.runs
+      where queue_claim_token = ${newClaimToken} and status = 'running'
+    `;
+    expect(await decisionHold(decisionId)).toEqual({
+      applied_run_id: reclaimed!.id,
+      application_error: null,
+    });
+    // A run left running would fail the health check of a shared stack.
+    await sql`delete from public.homes where id = ${homeId}`;
+  });
+
+  it("releases the decision when a requeued run fails before it executes", async () => {
+    const { resume, decisionId } = await approvedResume();
+    const queued = await enqueueAgentTask(resume, deps(new ScriptedModel([])));
+    await sql`
+      update public.pending_decisions set applied_run_id = ${queued.runId}
+      where id = ${decisionId}
+    `;
+    await sql`update public.invitations set status = 'cancelled' where id = ${invitationId}`;
+
+    await expect(
+      executeQueuedAgentRun(queued.runId, deps(new ScriptedModel([]))),
+    ).rejects.toThrow("outside the task home");
+
+    expect(await decisionHold(decisionId)).toEqual({
+      applied_run_id: null,
+      application_error: "Agent session invitation is outside the task home",
+    });
+  });
 });
+
+async function approvedResume() {
+  const first = await runAgentTask(
+    submit(),
+    deps(
+      new ScriptedModel([
+        {
+          toolUse: {
+            name: "create_temporary_hold",
+            input: holdInput(invitationId),
+          },
+        },
+      ]),
+    ),
+  );
+  const [decision] = await sql<{ id: string; interrupt_id: string }[]>`
+    select id, interrupt_id from public.pending_decisions where run_id = ${first.runId}
+  `;
+  await recordDecision(decision!.id, "approved");
+  const resume: Extract<AgentTask, { task: "resume" }> = {
+    task: "resume",
+    homeId,
+    sessionId: first.sessionId,
+    responses: [
+      {
+        interruptId: decision!.interrupt_id,
+        response: { approved: true, hostId },
+      },
+    ],
+  };
+  return { resume, decisionId: decision!.id };
+}
+
+async function decisionHold(id: string) {
+  const [held] = await sql<
+    { applied_run_id: string | null; application_error: string | null }[]
+  >`
+    select applied_run_id, application_error
+    from public.pending_decisions where id = ${id}
+  `;
+  return held;
+}
 
 function submit(
   id = invitationId,
