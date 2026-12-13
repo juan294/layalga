@@ -4,8 +4,13 @@ import postgres from "postgres";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { NoopScheduler } from "@/agent/deps";
-import { runAgentTask } from "@/agent/run-task";
+import {
+  enqueueAgentTask,
+  executeQueuedAgentRun,
+  runAgentTask,
+} from "@/agent/run-task";
 import { ScriptedModel } from "@/agent/scripted-model";
+import { InterruptedModel } from "@/agent/test-support/interrupted-model";
 import type { AgentTask } from "@/agent/task";
 import { FakeClock } from "@/core/clock";
 import { withdrawInvitation } from "@/core/booking/cancellation";
@@ -140,6 +145,55 @@ describe("reconfirmation jobs", () => {
     );
     expect(enqueued).toEqual([]);
     expect(result).toEqual([expect.objectContaining({ status: "skipped" })]);
+  });
+
+  it("keeps a reclaimed job running when the worker that lost its lease fails", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const { runId, sessionId } = await dispatchedTick(clock);
+    const model = new InterruptedModel(
+      () => sql`
+        update public.runs set queue_claim_token = ${randomUUID()}
+        where id = ${runId}
+      `,
+    );
+
+    // The session storage refuses a worker that no longer holds the claim.
+    await expect(
+      executeQueuedAgentRun(runId, agentDeps(clock, model)),
+    ).rejects.toThrow("Failed to write");
+
+    expect(await jobHold()).toEqual({ status: "running", run_id: runId });
+    // A run left running would fail the health check of a shared stack.
+    await sql`delete from public.runs where session_id = ${sessionId}`;
+  });
+
+  it("releases the job when the worker that holds the run fails", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const { runId } = await dispatchedTick(clock);
+
+    await expect(
+      executeQueuedAgentRun(runId, agentDeps(clock, new ScriptedModel([]))),
+    ).rejects.toThrow("no step left");
+
+    expect(await jobHold()).toEqual({ status: "scheduled", run_id: null });
+  });
+
+  it("releases the job of a run the deadline sweeper already failed", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const { runId } = await dispatchedTick(clock);
+    const model = new InterruptedModel(
+      () => sql`
+        update public.runs
+        set status = 'failed', queue_claim_token = null, queue_claimed_at = null
+        where id = ${runId}
+      `,
+    );
+
+    await expect(
+      executeQueuedAgentRun(runId, agentDeps(clock, model)),
+    ).rejects.toThrow("Failed to write");
+
+    expect(await jobHold()).toEqual({ status: "scheduled", run_id: null });
   });
 
   it("claims once, chases at T-3, and escalates to both hosts after 24 hours", async () => {
@@ -647,6 +701,27 @@ describe("reconfirmation jobs", () => {
     expect(job?.status).toBe("cancelled");
   });
 });
+
+async function dispatchedTick(clock: FakeClock) {
+  const queued = await enqueueAgentTask(
+    { task: "tick", homeId, jobId: chaseJobId },
+    agentDeps(clock, new ScriptedModel([])),
+  );
+  await sql`
+    update public.scheduled_jobs
+    set status = 'running', run_id = ${queued.runId}, attempt_count = 1,
+      claim_token = ${randomUUID()}, claimed_at = ${clock.now().toISOString()}
+    where id = ${chaseJobId}
+  `;
+  return queued;
+}
+
+async function jobHold() {
+  const [job] = await sql<{ status: string; run_id: string | null }[]>`
+    select status, run_id from public.scheduled_jobs where id = ${chaseJobId}
+  `;
+  return job;
+}
 
 function scriptedInvoker(clock: FakeClock): AgentInvoker {
   return {

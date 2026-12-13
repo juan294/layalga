@@ -4,6 +4,20 @@ All notable changes to L’Ayalga are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- Removed the unused optional `@tobilu/qmd` tree from the lockfile, with `better-sqlite3`, which only it had brought in. `@tobilu/qmd` is an optional peer of the Strands SDK for a local search feature that nothing here imports, and it carried `node-llama-cpp`, `cmake-js`, `tar` and `simple-git`.
+- Raised `minimatch` to 11.0.12, `cross-spawn` to 7.1.2 and `ws` to 8.23.2 for published advisories.
+
+### Changed
+
+- Updated development tools (`@modelcontextprotocol/client` 2.5.0, Playwright 1.65.2, Prettier 3.10.2, `eslint-config-next` 16.5.1 and type packages) and the `setup-node` and CodeQL actions.
+
+### Fixed
+
+- A worker that lost its lease on a run no longer releases the host decision, or fails the scheduled job, that the new owner of the run holds.
+- A run that fails before it starts to execute now releases its host decision or scheduled job at once.
+
 ## [2.6.0] - 2026-11-27
 
 Read-only access for connected assistants, shipped switched off, plus two fixes. One migration: `20261125000100_assistant_access.sql`. The AgentCore bundle changes, so this release deploys it: it gets the dependency updates, the database host check and the `LeaseLostError` name.

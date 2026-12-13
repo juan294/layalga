@@ -1,25 +1,13 @@
 allowBuilds:
   "@parcel/watcher": true
   "@swc/core": true
-  # better-sqlite3, node-llama-cpp, and the tree-sitter-* parsers arrived
-  # transitively through @tobilu/qmd, an optional local embeddings/search
-  # dependency of @strands-agents/sdk@1.16.0 (Phase 4's tracing upgrade).
-  # Nothing in this repository imports qmd or its local memory feature, so
-  # their native build scripts are denied rather than reviewed and run.
-  better-sqlite3: false
   esbuild: true
-  node-llama-cpp: false
   # protobufjs arrived transitively through @grpc/grpc-js, needed by the
   # OTLP gRPC exporters @aws/aws-distro-opentelemetry-node-autoinstrumentation
   # bundles (Phase 4's tracing upgrade). Its postinstall only prints a
   # version-scheme warning (scripts/postinstall.js) and is not required for
   # protobufjs to function, so it is denied.
   protobufjs: false
-  tree-sitter-go: false
-  tree-sitter-javascript: false
-  tree-sitter-python: false
-  tree-sitter-rust: false
-  tree-sitter-typescript: false
   unrs-resolver: true
 minimumReleaseAgeExclude:
   - "@aws-sdk/client-bedrock-agentcore-control@3.1121.0"
@@ -33,8 +21,8 @@ overrides:
   qs: 6.16.1
   systeminformation: 5.33.16
   "glob@10": 14.0.6
-  "minimatch@9": 11.0.9
-  "minimatch@10": 11.0.9
+  "minimatch@9": 11.0.12
+  "minimatch@10": 11.0.12
   "@opentelemetry/instrumentation-http": 0.222.0
   "@opentelemetry/propagator-jaeger": 2.11.0
   # Patched releases for transitive production advisories (pnpm audit --prod,
@@ -66,10 +54,6 @@ overrides:
   "@opentelemetry/instrumentation-oracledb": 0.46.0
   "@opentelemetry/instrumentation-pg": 0.73.0
   "@opentelemetry/instrumentation-tedious": 0.40.0
-  # simple-git arrives only through node-llama-cpp under @tobilu/qmd, which
-  # nothing here imports (see allowBuilds); the fix exists only in 4.x.
-  "@simple-git/argv-parser": 2.0.1
-  simple-git: 4.0.2
   # Compatible patches for the 2026-10-26 audit, including optional SDK tools.
   "vite@8": 8.2.4
   "@modelcontextprotocol/server@2": 2.3.0
