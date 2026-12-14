@@ -52,8 +52,6 @@ This project follows Research-Plan-Implement (RPI), with lightweight phases appr
 3. `/rpi-implement` -- Execute one phase at a time with review gates
 4. `/rpi-validate` -- Verify implementation against the plan
 
-Each phase is its own conversation. STOP after each phase unless the user explicitly says to continue.
-
 ## Key Commands
 
 ```bash
