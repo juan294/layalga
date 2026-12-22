@@ -81,7 +81,7 @@ WebMCP follows the same rule. Page tools can read bounded visible state or prepa
 
 ## Connected assistants
 
-The read-only assistant channel ([guest booking channels](../architecture/guest-booking-channels.md#remote-assistant-channel)) is off until hosted activation: `ASSISTANT_ACCESS` defaults to `none`. This section describes the boundary that applies after activation.
+The read-only assistant channel ([guest booking channels](../architecture/guest-booking-channels.md#remote-assistant-channel)) is off unless `ASSISTANT_ACCESS` is `on` (the default is `none`) and a registered client is enabled. The [roadmap](../roadmap.md) records the production state. This section describes the boundary that applies when an assistant is connected.
 
 ### What an assistant vendor receives
 
@@ -145,4 +145,4 @@ Amazon Bedrock AgentCore Runtime exports OpenTelemetry spans through ADOT for No
 
 Telegram is not an implemented notification or booking channel. It needs an explicit account-to-person binding, consent, replay protection, and a safe way to move from a message to visible confirmation.
 
-The read-only remote MCP server is described under [connected assistants](#connected-assistants). It is off until activation. Direct Google Calendar or iCloud writes and two-way synchronization need a separate authorization and conflict model.
+The read-only remote MCP server is described under [connected assistants](#connected-assistants). No assistant can use it until a registered client is enabled. Direct Google Calendar or iCloud writes and two-way synchronization need a separate authorization and conflict model.

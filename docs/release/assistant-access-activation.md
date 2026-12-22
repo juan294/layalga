@@ -1,6 +1,6 @@
 # Assistant access: activation runbook
 
-This runbook switches on read-only assistant access in production, one gate at a time, and stops or rolls it back. It is prepared and not run. Plan: `2026-11-25-read-only-mcp.md`, Phase 4 (`2026-11-25-read-only-mcp-phases/phase-4.md`). Code state: the release that contains `supabase/migrations/20261125000100_assistant_access.sql`, `/api/mcp` and the consent page, with `ASSISTANT_ACCESS` unset (`none`).
+This runbook switches on read-only assistant access in production, one gate at a time, and stops or rolls it back. Gates G0 to G5 passed between 2026-11-27 and 2026-12-04. G6 was paused on 2026-12-08 and is not complete; G7 has not run. The [roadmap](../roadmap.md) holds the current state. Plan: `2026-11-25-read-only-mcp.md`, Phase 4 (`2026-11-25-read-only-mcp-phases/phase-4.md`). Starting code state: the release that contains `supabase/migrations/20261125000100_assistant_access.sql`, `/api/mcp` and the consent page, with `ASSISTANT_ACCESS` unset (`none`).
 
 ## Rules
 

@@ -11,7 +11,8 @@ All notable changes to L’Ayalga are documented in this file.
 
 ### Changed
 
-- Updated development tools (`@modelcontextprotocol/client` 2.5.0, Playwright 1.65.2, Prettier 3.10.2, `eslint-config-next` 16.5.1 and type packages) and the `setup-node` and CodeQL actions.
+- Updated runtime dependencies: Next.js 16.4.6 to 16.5.0, Strands Agents SDK 1.26.0 to 1.28.0, `bedrock-agentcore` 0.4.7 to 0.6.0, the AWS SDK clients 3.1175.0 to 3.1184.0, postgres.js 4.1.1 to 4.2.0, `@modelcontextprotocol/server` 2.3.0 to 2.4.0, `jose` 6.2.10 to 6.2.19, `@supabase/supabase-js` 2.119.2 to 2.120.0 and `next-intl` 4.15.3 to 4.16.3. The AgentCore bundle changes, so the next release must deploy it.
+- Updated development tools (`@modelcontextprotocol/client` 2.5.0, Playwright 1.65.2, Prettier 3.10.2, `eslint-config-prettier` 10.2.0, `eslint-config-next` 16.5.1 and type packages) and the `setup-node` and CodeQL actions.
 
 ### Fixed
 

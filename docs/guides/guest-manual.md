@@ -14,7 +14,7 @@ Once you have signed in, a browser agent that supports WebMCP can help find a pu
 
 ## Connect an assistant
 
-This feature is not available yet. It stays switched off until the household's operator turns it on, and the steps below describe how it works after that. Claude comes first; ChatGPT follows later.
+This feature is not available yet. You may already see **Connected assistants** near the top of the page when signed in, and in the privacy notice, but no assistant can connect until the household's operator enables one. The steps below describe how it works after that. Claude comes first; ChatGPT follows later.
 
 ### Connect
 

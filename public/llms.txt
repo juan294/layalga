@@ -10,7 +10,8 @@ archived. The archive describes the hackathon demo, not current behavior.
 
 ## Product
 
-- [Product overview and local setup](https://raw.githubusercontent.com/juan294/layalga/main/README.md): Audience, behavior, setup, and disclosure.
+- [Product overview](https://raw.githubusercontent.com/juan294/layalga/main/README.md): Audience, behavior, and links to the guides.
+- [Development guide](https://raw.githubusercontent.com/juan294/layalga/main/docs/development-guide.md): Local setup, checks, and safety contracts.
 - [Host manual](https://raw.githubusercontent.com/juan294/layalga/main/docs/guides/host-manual.md): Google sign-in, adding hosts and rooms, decisions, follow-up, and recovery.
 - [Guest manual](https://raw.githubusercontent.com/juan294/layalga/main/docs/guides/guest-manual.md): Signed-in household search, conversational availability, room choice, private request status, invitations, reminders, changes and cancellation.
 - [Roadmap](https://raw.githubusercontent.com/juan294/layalga/main/docs/roadmap.md): Released work, the real-use launch, and remaining work.

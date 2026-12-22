@@ -1,6 +1,6 @@
 # Documentation index
 
-Start with the root README, the [current roadmap](roadmap.md) and the user manuals below. The roadmap names the version in production. Use this index when rebuilding Gemini Notebook resources; include the current sources listed below and exclude dated research, plans, the hackathon archive, generated design-bundle copies, private inventory, and ignored agent reports. The public-site discovery index is [`/llms.txt`](../public/llms.txt); it links to the production branch's Markdown.
+Start with the root README, the [current roadmap](roadmap.md) and the user manuals below. The [development guide](development-guide.md) holds local setup, the check sequence and the safety contracts. The roadmap names the version in production. Use this index when rebuilding Gemini Notebook resources; include the current sources listed below and exclude dated research, plans, the hackathon archive, generated design-bundle copies, private inventory, and ignored agent reports. The public-site discovery index is [`/llms.txt`](../public/llms.txt); it links to the production branch's Markdown.
 
 ## Real-use launch
 

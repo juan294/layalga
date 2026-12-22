@@ -1,6 +1,6 @@
 # Current product and remaining work
 
-Updated November 28, 2026. Production runs v2.6.0 at `78714c7` (live health recorded in the release evidence, 2026-11-27), described under "Latest releases". Both real-use launch releases are complete, and demo mode and its schema are gone. The [hackathon archive](archive/hackathon/README.md) keeps the judged submission. Dated research and earlier plans record decisions; they are not a current backlog.
+Updated December 22, 2026. Production runs v2.6.0 at `78714c7` (live health recorded in the release evidence, 2026-11-27), described under "Latest releases". Both real-use launch releases are complete, and demo mode and its schema are gone. The [hackathon archive](archive/hackathon/README.md) keeps the judged submission. Dated research and earlier plans record decisions; they are not a current backlog.
 
 ## Implemented in the completion
 
@@ -30,7 +30,9 @@ The [real-use launch plan](plans/2026-10-15-real-use-launch.md) has six phases. 
 - Expand the existing bounded WebMCP progressive enhancement. The current implementation registers narrow host and guest tools only when the browser exposes `document.modelContext`; the larger agent-facing product direction remains future work.
 - Run the archived [participant protocol](archive/hackathon/participant-protocol.md) with willing hosts and guests. Record baseline effort, task completion and confusion before making human time-saving or adoption claims.
 - Redraw the draw.io architecture view, which still shows the removed demo guide and clock (the Mermaid sources are current).
-- Activate the read-only connected-assistant channel. v2.6.0 released it switched off: `ASSISTANT_ACCESS` is unset, and the hosted access token hook and OAuth server stay off. Gates G0 and G1 of the [activation runbook](release/assistant-access-activation.md) passed on 2026-11-27, and G2 (access token hook on) passed on 2026-11-28; G3 to G7 remain, and each gate needs its own owner authorization. The plan is `plans/2026-11-25-read-only-mcp.md`.
+- Finish activating the read-only connected-assistant channel. v2.6.0 released it switched off. Gates G0 to G5 of the [activation runbook](release/assistant-access-activation.md) passed between 2026-11-27 and 2026-12-04, so the hook, the OAuth server and the endpoint (`ASSISTANT_ACCESS=on`) are on in production. G6, the Claude pilot, started on 2026-12-04 and was paused on 2026-12-08 before any pilot check ran; the Claude client is disabled, so no assistant can connect. The synthetic pilot household was due for removal by 2026-12-18 and was still published on 2026-12-22. G6 and G7 remain, and each gate needs its own owner authorization. The plan is `plans/2026-11-25-read-only-mcp.md`.
+
+- Release the unreleased [changelog](../CHANGELOG.md#unreleased) entries (run-release fixes and dependency updates). The release must deploy AgentCore.
 
 ## Deliberately deferred
 
