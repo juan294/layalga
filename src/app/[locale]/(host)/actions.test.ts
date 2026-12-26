@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { RequestLimitError } from "@/core/decisions/resume";
 
 const mocks = vi.hoisted(() => ({
   sql: vi.fn(),
+  enqueue: vi.fn(),
   revalidatePath: vi.fn(),
   reportActionError: vi.fn(),
   requireHost: vi.fn(),
@@ -11,6 +13,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("@/agent/client", () => ({
+  getAgentClient: () => ({ enqueue: mocks.enqueue }),
+}));
 vi.mock("@/core/db/client", () => ({
   getDatabaseConnection: () => ({ db: mocks.database }),
   sqlClient: () => mocks.sql,
@@ -29,6 +34,7 @@ vi.mock("@/lib/server/action-errors", () => ({
 
 import {
   captureInvitationAction,
+  decideAction,
   forgetPartyMemoryAction,
   updateEmailPingsAction,
 } from "./actions";
@@ -45,6 +51,93 @@ function pingsForm(emailPings: boolean) {
   form.set("emailPings", String(emailPings));
   return form;
 }
+
+describe("decideAction", () => {
+  function answer() {
+    const form = new FormData();
+    form.set("locale", "es");
+    form.set("decisionId", crypto.randomUUID());
+    form.set("decision", "approve");
+    form.set("note", " Original note ");
+    return form;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.requireHost.mockResolvedValue({ ...host, locale: "en" });
+    mocks.sql.mockResolvedValue([
+      { agent_session_id: "session", interrupt_id: "interrupt" },
+    ]);
+  });
+
+  it.each([[], ["yes"], ["approve", "decline"]])(
+    "rejects a missing, invalid or ambiguous decision before any write",
+    async (...values: string[]) => {
+      const form = new FormData();
+      form.set("decisionId", crypto.randomUUID());
+      for (const value of values) form.append("decision", value);
+      expect(await decideAction("idle", form)).toBe("invalid");
+      expect(mocks.sql).not.toHaveBeenCalled();
+      expect(mocks.enqueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["rate", "active"] as const)(
+    "reads back a saved answer on the %s limit",
+    async (reason) => {
+      mocks.enqueue.mockRejectedValueOnce(new RequestLimitError(reason));
+      expect(await decideAction("idle", answer())).toBe(reason);
+      expect(mocks.revalidatePath).toHaveBeenCalledWith("/es");
+      expect(mocks.enqueue).toHaveBeenCalledWith({
+        task: "resume",
+        locale: "en",
+        homeId: host.homeId,
+        sessionId: "session",
+        responses: [
+          {
+            interruptId: "interrupt",
+            response: {
+              approved: true,
+              note: "Original note",
+              hostId: host.id,
+            },
+          },
+        ],
+      });
+    },
+  );
+
+  it("uses the current card after a stale answer without enqueuing", async () => {
+    mocks.sql.mockResolvedValue([]);
+    expect(await decideAction("idle", answer())).toBe("idle");
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/es");
+  });
+
+  it("keeps an uncertain result separate from an admission limit", async () => {
+    mocks.enqueue.mockRejectedValueOnce(
+      new Error("Agent request limit reached; try again later"),
+    );
+    expect(await decideAction("idle", answer())).toBe("check");
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/es");
+  });
+
+  it("lets a successful redirect reach the run page", async () => {
+    const runId = crypto.randomUUID();
+    mocks.enqueue.mockResolvedValueOnce({ runId });
+    const form = answer();
+    form.set("decision", "decline");
+    await expect(decideAction("idle", form)).rejects.toMatchObject({
+      digest: expect.stringContaining(
+        `/es/runs/${runId}/status?returnTo=%2Fes`,
+      ),
+    });
+    expect(
+      mocks.enqueue.mock.calls[0]?.[0].responses[0].response.approved,
+    ).toBe(false);
+    expect(mocks.reportActionError).not.toHaveBeenCalled();
+  });
+});
 
 describe("updateEmailPingsAction", () => {
   beforeEach(() => {

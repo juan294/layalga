@@ -94,6 +94,28 @@ describe("getAuthorizedRunSnapshot events", () => {
     mocks.getCurrentHost.mockResolvedValue(null);
   });
 
+  it("keeps resume evidence private and denies another household the run", async () => {
+    const own = await seedHome(randomUUID());
+    const other = await seedHome(randomUUID());
+    try {
+      const [row] = await db<
+        { id: string }[]
+      >`insert into runs(home_id,session_id,task,status,result,last_error)
+        values(${own.homeId},${"capture_" + own.hostId},'resume','failed',
+          '{"summary":"Could not continue","resume_not_invoked":true}', 'private diagnostic') returning id`;
+      asHost(other.homeId, other.hostId);
+      expect(await getAuthorizedRunSnapshot(row!.id)).toBeNull();
+      asHost(own.homeId, own.hostId);
+      const snapshot = await getAuthorizedRunSnapshot(row!.id);
+      expect(snapshot).not.toBeNull();
+      expect(JSON.stringify(snapshot)).not.toMatch(
+        /resume_not_invoked|private diagnostic/,
+      );
+    } finally {
+      await db`delete from homes where id in (${own.homeId},${other.homeId})`;
+    }
+  });
+
   it("orders events by time, scopes them to the run, and carries only kind/name/decision", async () => {
     const suffix = randomUUID();
     const { homeId, hostId } = await seedHome(suffix);

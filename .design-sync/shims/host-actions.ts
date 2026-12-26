@@ -7,9 +7,10 @@
 import type {
   CaptureResultState,
   CaptureState,
+  DecisionFeedback,
 } from "../../src/app/[locale]/(host)/actions";
 
-export type { CaptureResultState, CaptureState };
+export type { CaptureResultState, CaptureState, DecisionFeedback };
 
 export async function captureInvitationAction(
   _previous: CaptureState,
@@ -31,4 +32,9 @@ export async function retryCapturedInvitationAction(
   return "unavailable";
 }
 
-export async function decideAction(_formData: FormData): Promise<void> {}
+export async function decideAction(
+  _previous: DecisionFeedback,
+  _formData: FormData,
+): Promise<DecisionFeedback> {
+  return "idle";
+}

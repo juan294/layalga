@@ -4,14 +4,15 @@ import {
   clickAndWaitForPost,
   expectRunStatus,
 } from "./helpers/async-actions";
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import type { Sql } from "postgres";
 
 import {
   findFixtureGuest,
   VEGA_CAPTURE_MESSAGE,
 } from "../../src/test-support/fixture-household";
-import { test } from "./helpers/household";
+import { test, type OpenHousehold } from "./helpers/household";
+import en from "../../messages/en.json" with { type: "json" };
 
 test.setTimeout(90_000);
 
@@ -396,10 +397,7 @@ test("New permits a shared name and Returning uses the selected dated history", 
   );
 });
 
-test("a special request waits for a host and resumes after approval", async ({
-  household,
-  page,
-}) => {
+async function openSpecialRequest(page: Page, household: OpenHousehold) {
   await page.goto(`/en/g/${findFixtureGuest(household, "The Parkers").token}`);
   await expect(
     page.locator('form[data-webmcp-guest-search][data-hydrated="true"]'),
@@ -413,14 +411,132 @@ test("a special request waits for a host and resumes after approval", async ({
 
   await page.goto("/en");
   await expect(page.getByTestId("pending-decision")).toBeVisible();
-  await Promise.all([
-    page.waitForURL(/\/en\/runs\/[0-9a-f-]+\/status/, { timeout: 30_000 }),
-    page.getByTestId("approve-decision").click(),
-  ]);
+}
+
+test("a special request waits for a host and resumes after approval before hydration", async ({
+  household,
+  page,
+}) => {
+  await openSpecialRequest(page, household);
+  const ready = Promise.withResolvers<void>();
+  await page.route(/\/_next\/static\/.*\.js(\?.*)?$/, async (route) => {
+    await ready.promise;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: "commit" });
+  try {
+    await expect(
+      page.getByTestId("pending-decision").locator("form"),
+    ).toHaveAttribute("data-hydrated", "false", { timeout: 30_000 });
+    await page.getByTestId("approve-decision").click({ noWaitAfter: true });
+  } finally {
+    ready.resolve();
+  }
+  await page.waitForURL(/\/en\/runs\/[0-9a-f-]+\/status/, { timeout: 30_000 });
   await expectRunStatus(page, "completed");
   await page.getByTestId("run-return").click();
   await expect(page.getByTestId("pending-decision")).toHaveCount(0);
 });
+
+for (const choice of ["approve", "decline"] as const) {
+  test(`recovers a saved ${choice} after the household limit and ${choice === "approve" ? "two retries in different tabs" : "a lost redirect"}`, async ({
+    page,
+    household,
+    context,
+  }) => {
+    const { db, homeId } = household;
+    await openSpecialRequest(page, household);
+    await db`insert into public.runs(home_id, session_id, task, status, finished_at)
+      select ${homeId}, 'limit-' || n, 'host_capture', 'completed', now()
+      from generate_series(1,30) n`;
+    const card = page.getByTestId("pending-decision");
+    const copy = en.Host.decisions;
+    const note = "Please check the gate.";
+    await expect(card.locator("form")).toHaveAttribute("data-hydrated", "true");
+    await card.getByLabel(copy.note).fill(note);
+    await clickAndWaitForPost(page, choice + "-decision");
+    await expect(card).toContainText(copy.rateLimit);
+    const answers = () => db`select status, decided_by_host_id, note, decided_at
+      from public.pending_decisions where home_id=${homeId}`;
+    const original = await answers();
+    expect(original).toMatchObject([
+      {
+        status: choice === "approve" ? "approved" : "declined",
+        decided_by_host_id: household.hostIds[0],
+        note,
+      },
+    ]);
+    const runs =
+      () => db`select status, request_attempt_count, execution_attempt_count from public.runs
+      where home_id=${homeId} and task='resume'`;
+    expect(await runs()).toHaveLength(0);
+    await page.reload();
+    await expect(card.locator("form")).toHaveAttribute("data-hydrated", "true");
+    await expect(card).toContainText(copy.notStarted);
+    await expect(card).toContainText(note);
+    await expect(card.getByTestId("approve-decision")).toHaveCount(0);
+    await expect(card.getByTestId("retry-decision")).toBeVisible();
+    await db`update public.runs set started_at=now()-interval '61 minutes'
+      where home_id=${homeId} and task='host_capture'`;
+    if (choice === "approve") {
+      const peer = await context.newPage();
+      try {
+        await peer.goto("/es");
+        await expect(
+          peer.getByTestId("pending-decision").locator("form"),
+        ).toHaveAttribute("data-hydrated", "true");
+        await Promise.all(
+          [page, peer].map((tab) => clickAndWaitForPost(tab, "retry-decision")),
+        );
+      } finally {
+        await peer.close();
+      }
+    } else {
+      await page.route(
+        "**/en",
+        async (route) => {
+          const response = await route.fetch({ maxRedirects: 0 });
+          try {
+            expect(response.headers()["x-action-redirect"]).toContain("/runs/");
+            expect(await runs()).toHaveLength(1);
+          } finally {
+            await route.abort("connectionreset");
+          }
+        },
+        { times: 1 },
+      );
+      await card.getByTestId("retry-decision").click();
+      await expect(card).toContainText(copy.checkOutcome);
+      await expect(card.getByTestId("retry-decision")).toHaveCount(0);
+    }
+    await expect
+      .poll(runs, { timeout: ASYNC_COMPLETION_TIMEOUT })
+      .toMatchObject([
+        {
+          status: "completed",
+          request_attempt_count: 1,
+          execution_attempt_count: 1,
+        },
+      ]);
+    expect(await answers()).toEqual(original);
+    const [result] = await db`
+      select (select count(*)::int from public.audit_events
+        where home_id=${homeId} and kind='decision_applied') as applied,
+        (select count(*)::int from public.visits
+        where home_id=${homeId}) as visits`;
+    expect(result).toEqual({
+      applied: 1,
+      visits: choice === "approve" ? 1 : 0,
+    });
+    if (choice === "decline") {
+      await card.getByRole("link", { name: copy.checkAgain }).click();
+    } else {
+      await page.goto("/en");
+    }
+    await expect(page.getByTestId("host-capture-form")).toBeVisible();
+    await expect(card).toHaveCount(0);
+  });
+}
 
 test("switches the host view to Spanish", async ({ page }) => {
   const heading = page.getByRole("heading", { level: 1 });

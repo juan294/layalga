@@ -1,4 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import {
+  admitResume,
+  RequestLimitError,
+  resumeIntentKey,
+} from "@/core/decisions/resume";
 
 import {
   InterruptResponseContent,
@@ -18,15 +23,12 @@ import { invitationSpecialRequests } from "@/lib/json-object";
 import { parseServerEnvironment } from "@/lib/server/env";
 
 import { buildAgent } from "./agent";
+import { transitionResume } from "./resume-worker";
 import type { AgentAuthority, AgentDeps, ExecutionRuntime } from "./deps";
 import { CaptureInputError } from "@/core/booking/invitations";
 import { scriptedOutcome } from "./scripted-outcomes";
 import { recordCaptureMemory } from "./record-capture-memory";
-import {
-  resumedRunSummary,
-  type ResumeDecisionSummaryInput,
-  type ResumeVisitStatus,
-} from "./resume-summary";
+import { resumedRunSummary, type ResumeVisitStatus } from "./resume-summary";
 import {
   agentTaskSchema,
   isCaptureTask,
@@ -159,7 +161,7 @@ async function enqueueAgentTaskInternal(
     start: {
       runId: runStart.runId,
       sessionId,
-      task,
+      task: runStart.task,
       claimToken: runStart.claimToken,
     },
   };
@@ -182,7 +184,7 @@ export async function runAgentTask(
   if ("result" in outcome) return outcome.result;
   const { runId, sessionId, task, claimToken } = outcome.start;
   return claimToken
-    ? runClaimedTask(task, deps, { id: runId, claimToken }, sessionId)
+    ? executeClaimedAgentTask(task, deps, { id: runId, claimToken }, sessionId)
     : executeQueuedAgentRun(runId, deps);
 }
 
@@ -239,12 +241,19 @@ export async function executeQueuedAgentRun(
     throw new Error("Persisted agent task is invalid");
   }
   const task = parsed.data;
-  if (task.homeId !== claimed.home_id) {
+  if (
+    task.homeId !== claimed.home_id ||
+    (task.task === "resume" && task.sessionId !== claimed.session_id)
+  ) {
     await failClaimedRun(sql, runId, claimed.queue_claim_token, executedOn);
-    throw new Error("Persisted agent task is outside its run home");
+    throw new Error(
+      task.homeId !== claimed.home_id
+        ? "Persisted agent task is outside its run home"
+        : "Persisted agent task is outside its run session",
+    );
   }
 
-  return runClaimedTask(
+  return executeClaimedAgentTask(
     task,
     deps,
     { id: runId, claimToken: claimed.queue_claim_token },
@@ -260,16 +269,26 @@ export async function executeQueuedAgentRun(
  * marks the run failed on any error, the same recovery both callers relied
  * on before this was factored out.
  */
-async function runClaimedTask(
+async function executeClaimedAgentTask(
   task: AgentTask,
-  deps: RunAgentDeps,
+  input: RunAgentDeps,
   run: { id: string; claimToken: string },
   sessionId: string,
 ): Promise<RunResult> {
+  const sql = sqlClient(input.db);
+  const executedOn = runtimeOf(input);
+
+  let resumeNotInvoked = false;
   try {
-    const authority = await authorityForTask(task, deps);
+    const authority = await authorityForTask(task, input);
+    // A replay can arrive in a different language from the persisted answer.
+    const deps = {
+      ...input,
+      authority,
+      locale: task.task === "resume" ? (task.locale ?? "en") : input.locale,
+    };
     if (task.task === "guest_submit") {
-      const [stored] = await sqlClient(deps.db)<
+      const [stored] = await sql<
         { payload: unknown }[]
       >`select payload from public.runs where id = ${run.id}`;
       const requests = specialRequestsFromRunPayload(stored?.payload);
@@ -280,80 +299,6 @@ async function runClaimedTask(
           requests,
         );
     }
-    return await executeClaimedAgentTask(
-      task,
-      { ...deps, authority },
-      run,
-      sessionId,
-    );
-  } catch (error) {
-    await failClaimedRun(
-      sqlClient(deps.db),
-      run.id,
-      run.claimToken,
-      runtimeOf(deps),
-    );
-    await releaseFailedRunWork(task, deps, run.id, sessionId, error);
-    throw error;
-  }
-}
-
-/**
- * Gives back the decision or job a run held, once that run has ended failed.
- * A reclaimed or requeued run keeps its id, so its new owner still holds them.
- */
-async function releaseFailedRunWork(
-  task: AgentTask,
-  deps: RunAgentDeps,
-  runId: string,
-  sessionId: string,
-  error: unknown,
-): Promise<void> {
-  const sql = sqlClient(deps.db);
-  if (task.task === "resume") {
-    // The row lock stops a retry from restarting this run during the release.
-    await sql`
-      update public.pending_decisions
-      set application_error = ${error instanceof Error ? error.message : String(error)},
-        applied_run_id = case
-          when applied_run_id = ${runId}
-            and not exists (
-              select 1 from public.audit_events
-              where kind = 'decision_applied'
-                and payload->>'pendingDecisionId' = public.pending_decisions.id::text
-            ) then null
-          else applied_run_id
-        end
-      where home_id = ${task.homeId}
-        and agent_session_id = ${sessionId}
-        and interrupt_id in ${sql(task.responses.map(({ interruptId }) => interruptId))}
-        and status in ('approved', 'declined')
-        and (applied_run_id is null or applied_run_id = ${runId})
-        and exists (
-          select 1 from public.runs
-          where id = ${runId} and status = 'failed' for share
-        )
-    `;
-  }
-  if (task.task === "tick") {
-    const [ended] = await sql`
-      select id from public.runs where id = ${runId} and status = 'failed'
-    `;
-    if (ended)
-      await failDispatchedJob(deps.db, deps.clock.now(), task.jobId, runId);
-  }
-}
-
-async function executeClaimedAgentTask(
-  task: AgentTask,
-  deps: RunAgentDeps,
-  run: { id: string; claimToken: string },
-  sessionId: string,
-): Promise<RunResult> {
-  const sql = sqlClient(deps.db);
-  const executedOn = runtimeOf(deps);
-
-  try {
     if (task.task === "guest_reconfirm" && task.answer === "yes") {
       await applyGuestReconfirmation(
         deps.db,
@@ -374,60 +319,13 @@ async function executeClaimedAgentTask(
       );
     }
 
-    const resumeDecisions: (ResumeDecisionSummaryInput & {
-      id: string;
-      interruptId: string;
-    })[] = [];
-    if (task.task === "resume") {
-      for (const { interruptId, response } of task.responses) {
-        const [decision] = await sql<
-          {
-            id: string;
-            status: "pending" | "approved" | "declined";
-            decided_by_host_id: string | null;
-            note: string | null;
-            reason: unknown;
-          }[]
-        >`
-          select id, status, decided_by_host_id, note, reason
-          from public.pending_decisions
-          where agent_session_id = ${sessionId} and interrupt_id = ${interruptId}
-        `;
-        if (!decision)
-          throw new Error(`Pending decision not found: ${interruptId}`);
-        const expectedStatus = response.approved ? "approved" : "declined";
-        if (
-          decision.status !== expectedStatus ||
-          decision.decided_by_host_id !== response.hostId ||
-          decision.note !== (response.note ?? null)
-        ) {
-          throw new Error(
-            `Pending decision has not been recorded by this host: ${interruptId}`,
-          );
-        }
-        resumeDecisions.push({
-          id: decision.id,
-          interruptId,
-          approved: response.approved,
-          note: decision.note,
-          reason: decision.reason,
-        });
-      }
-      for (const decision of resumeDecisions) {
-        const [claimed] = await sql<{ id: string }[]>`
-          update public.pending_decisions
-          set applied_run_id = ${run.id}, application_error = null
-          where id = ${decision.id} and home_id = ${task.homeId}
-            and (applied_run_id is null or applied_run_id = ${run.id})
-          returning id
-        `;
-        if (!claimed) {
-          throw new Error(
-            `Pending decision is already being applied: ${decision.interruptId}`,
-          );
-        }
-      }
-    }
+    const resumeDecisions =
+      task.task === "resume"
+        ? await transitionResume(sql, task, run, "claim")
+        : [];
+    // A prior worker can have taken this answer. Only a fresh decision
+    // claim proves that no earlier invocation owns its effects.
+    resumeNotInvoked = task.task === "resume";
 
     let captureFailure: Error | undefined;
     const agent = buildAgent({
@@ -458,10 +356,12 @@ async function executeClaimedAgentTask(
       update public.runs set heartbeat_at = now()
       where id = ${run.id} and status = 'running'
         and queue_claim_token = ${run.claimToken}
+        and (task <> 'resume' or deadline_at > clock_timestamp())
       returning floor(extract(epoch from (deadline_at - now())) * 1000)::int
         as remaining_ms
     `;
     if (!lease) throw new Error(`Agent run is no longer active: ${run.id}`);
+    resumeNotInvoked = false;
     const result = await agent.invoke(invokeArgs, {
       invocationState: { runId: run.id },
       cancelSignal: AbortSignal.timeout(workerBudgetMs(lease.remaining_ms)),
@@ -521,33 +421,7 @@ async function executeClaimedAgentTask(
     }
 
     if (task.task === "resume") {
-      for (const decision of resumeDecisions) {
-        await sql.begin(async (transaction) => {
-          const [applied] = await transaction<{ id: string }[]>`
-            update public.pending_decisions
-            set applied_run_id = ${run.id}, application_error = null
-            where id = ${decision.id}
-              and home_id = ${task.homeId}
-              and applied_run_id = ${run.id} and status in ('approved', 'declined')
-            returning id
-          `;
-          if (!applied) return;
-          await transaction`
-            insert into public.audit_events (home_id, run_id, actor, kind, payload)
-            select ${task.homeId}, ${run.id}, 'agent', 'decision_applied',
-              ${JSON.stringify({
-                pendingDecisionId: decision.id,
-                runId: run.id,
-                interruptId: decision.interruptId,
-              })}::text::jsonb
-            where not exists (
-              select 1 from public.audit_events
-              where kind = 'decision_applied'
-                and payload->>'pendingDecisionId' = ${decision.id}
-            )
-          `;
-        });
-      }
+      await transitionResume(sql, task, run, "apply");
     }
     if (task.task === "tick") {
       await completeDispatchedJob(deps.db, task.jobId, run.id);
@@ -575,24 +449,68 @@ async function executeClaimedAgentTask(
       executedOn,
     );
   } catch (error) {
-    await sql`
-      update public.runs set status = 'failed', result = ${JSON.stringify({
-        ...AGENT_EXECUTION_FAILURE,
-        ...terminalResultJson(
-          error instanceof CaptureInputError && error.reason === "name"
-            ? scriptedOutcome("captureNameUsed")
-            : AGENT_EXECUTION_FAILURE.summary,
-          executedOn,
-        ),
-      })}::text::jsonb,
-        finished_at = ${deps.clock.now().toISOString()},
-        queue_claim_token = null, queue_claimed_at = null,
-        last_error = 'Agent execution failed'
-        where id = ${run.id} and status = 'running'
-          and queue_claim_token = ${run.claimToken}
-    `;
+    const failed = await failClaimedRun(
+      sql,
+      run.id,
+      run.claimToken,
+      executedOn,
+      {
+        error,
+        finishedAt: input.clock.now(),
+        resumeNotInvoked,
+      },
+    );
+    if (task.task === "resume" && failed) {
+      await releaseFailedDecision(
+        sql,
+        task,
+        run.id,
+        sessionId,
+        error,
+        failed.request_attempt_count,
+      );
+    }
+    if (task.task === "tick") {
+      // The deadline sweeper can end this run first. A new owner keeps it running.
+      const [ended] = await sql`
+        select id from public.runs where id = ${run.id} and status = 'failed'
+      `;
+      if (ended)
+        await failDispatchedJob(input.db, input.clock.now(), task.jobId, run.id);
+    }
     throw error;
   }
+}
+
+async function releaseFailedDecision(
+  sql: ReturnType<typeof sqlClient>,
+  task: Extract<AgentTask, { task: "resume" }>,
+  runId: string,
+  sessionId: string,
+  error: unknown,
+  requestAttempt: number,
+): Promise<void> {
+  // The row lock stops a retry from restarting this run during the release.
+  await sql`
+    update public.pending_decisions
+    set application_error = ${error instanceof Error ? error.message : String(error)},
+      applied_run_id = null
+    where home_id = ${task.homeId}
+      and not exists (
+        select 1 from public.audit_events
+        where kind = 'decision_applied' and home_id = ${task.homeId}
+          and payload->>'pendingDecisionId' = public.pending_decisions.id::text
+      )
+      and agent_session_id = ${sessionId}
+      and interrupt_id in ${sql(task.responses.map(({ interruptId }) => interruptId))}
+      and status in ('approved', 'declined')
+      and applied_run_id = ${runId}
+      and exists (
+        select 1 from public.runs
+        where id = ${runId} and status = 'failed'
+          and request_attempt_count = ${requestAttempt} for share
+      )
+  `;
 }
 
 async function resumedVisitStatus(
@@ -624,7 +542,7 @@ interface StartRunInput {
 }
 
 type StartRunResult =
-  | { replay: false; runId: string; claimToken: string | null }
+  | { replay: false; runId: string; claimToken: string | null; task: AgentTask }
   | { replay: true; result: RunResult };
 
 interface ClaimedRunRow {
@@ -703,19 +621,31 @@ async function failClaimedRun(
   runId: string,
   claimToken: string,
   executedOn: ExecutionRuntime,
-): Promise<void> {
-  await sql`
+  failure?: { error: unknown; finishedAt: Date; resumeNotInvoked: boolean },
+) {
+  const summary =
+    failure?.error instanceof CaptureInputError &&
+    failure.error.reason === "name"
+      ? scriptedOutcome("captureNameUsed")
+      : AGENT_EXECUTION_FAILURE.summary;
+  const [failed] = await sql<{ request_attempt_count: number }[]>`
     update public.runs
-    set status = 'failed', finished_at = now(),
+    set status = 'failed', finished_at = coalesce(${failure?.finishedAt.toISOString() ?? null}::timestamptz, now()),
       result = ${JSON.stringify({
         ...AGENT_EXECUTION_FAILURE,
-        ...terminalResultJson(AGENT_EXECUTION_FAILURE.summary, executedOn),
-      })}::text::jsonb,
+        ...terminalResultJson(summary, executedOn),
+      })}::text::jsonb || case
+        when ${failure?.resumeNotInvoked ?? false} and execution_attempt_count = 1
+          then '{"resume_not_invoked":true}'::jsonb
+        else '{}'::jsonb
+      end,
       queue_claimed_at = null, queue_claim_token = null,
       last_error = 'Agent execution failed'
     where id = ${runId} and status = 'running'
       and queue_claim_token = ${claimToken}
+    returning request_attempt_count
   `;
+  return failed;
 }
 
 function queuedRunResult(runId: string, sessionId: string): RunResult {
@@ -771,13 +701,15 @@ export async function retryHostCaptureRun(
 }
 
 async function startRun(input: StartRunInput): Promise<StartRunResult> {
-  const { sql, task, sessionId, runPayload, startedAt, actorKey, intentKey } =
-    input;
-  const payloadJson = JSON.stringify(runPayload);
+  const { sql, task, sessionId, runPayload, startedAt, actorKey } = input;
   return sql.begin(async (transaction) => {
     await transaction`
       select pg_advisory_xact_lock(hashtextextended(${task.homeId}::text, 0))
     `;
+    const resume =
+      task.task === "resume" ? await admitResume(transaction, task) : null;
+    const intentKey = resume ? resumeIntentKey(resume) : input.intentKey;
+    const payloadJson = JSON.stringify(resume ?? runPayload);
     const activeSession = input.claimImmediately
       ? await transaction<{ id: string }[]>`
           select id from public.runs
@@ -850,7 +782,12 @@ async function startRun(input: StartRunInput): Promise<StartRunResult> {
           returning id
         `;
         if (!restarted) throw new Error("Failed to retry the agent request");
-        return { replay: false, runId: restarted.id, claimToken };
+        return {
+          replay: false,
+          runId: restarted.id,
+          claimToken,
+          task: resume ?? task,
+        };
       }
       return {
         replay: true,
@@ -889,7 +826,7 @@ async function startRun(input: StartRunInput): Promise<StartRunResult> {
       returning id
     `;
     if (!created) throw new Error("Failed to start agent run");
-    return { replay: false, runId: created.id, claimToken };
+    return { replay: false, runId: created.id, claimToken, task };
   });
 }
 
@@ -940,7 +877,9 @@ function assertRequestLimit(task: AgentTask, usage: RequestUsage): void {
       usage.home_requests >= 30 ||
       usage.home_active >= 4)
   ) {
-    throw new Error("Agent request limit reached; try again later");
+    throw new RequestLimitError(
+      usage.actor_active >= 2 || usage.home_active >= 4 ? "active" : "rate",
+    );
   }
 }
 
@@ -988,6 +927,7 @@ async function intentKeyForTask(
   sql: ReturnType<typeof sqlClient>,
   startedAt: Date,
 ): Promise<string> {
+  if (task.task === "resume") return resumeIntentKey(task);
   if (task.task === "host_capture_v2") {
     return digest(JSON.stringify([task.task, task.hostId, task.captureId]));
   }

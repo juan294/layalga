@@ -1,11 +1,25 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
+import { Agent } from "@strands-agents/sdk";
 import postgres from "postgres";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
+import { resumeIntentKey } from "@/core/decisions/resume";
+import { agentTaskSchema } from "./task";
 import { FakeClock } from "@/core/clock";
+import { loadHostDecisions } from "@/core/decisions/host-decision";
+import { reconcileStaleRuns } from "@/core/reconfirmation/jobs";
 
+import * as agent from "./agent";
 import { NoopScheduler } from "./deps";
 import {
   enqueueAgentTask,
@@ -45,6 +59,9 @@ describe("interrupt and resume", () => {
     await sql`insert into public.invitations (id, home_id, host_id, party_id, raw_message, structured) values (${declinedInvitationId}, ${homeId}, ${hostId}, ${declinedPartyId}, 'Special request', ${sql.json({ specialRequests: ["quiet room"] })})`;
   });
   afterAll(() => sql.end());
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   it("resumes an approved tool exactly once in a new process", async () => {
     const first = await runAgentTask(
@@ -113,14 +130,15 @@ describe("interrupt and resume", () => {
         deps(new ScriptedModel([])),
       ),
     ).rejects.toThrow("has not been recorded by this host");
-    const [retryable] = await sql<
-      { status: string; application_error: string | null }[]
-    >`
-      select status, application_error
-      from public.pending_decisions where id = ${decision!.id}
-    `;
-    expect(retryable?.status).toBe("approved");
-    expect(retryable?.application_error).toContain("has not been recorded");
+    expect(
+      await sql`
+      select id from public.runs where home_id = ${homeId} and task = 'resume'
+    `,
+    ).toHaveLength(0);
+    expect(await decisionHold(decision!.id)).toEqual({
+      applied_run_id: null,
+      application_error: null,
+    });
 
     const stdout = execFileSync(
       process.execPath,
@@ -234,6 +252,246 @@ describe("interrupt and resume", () => {
     ).toHaveLength(0);
   }, 30_000);
 
+  it("rejects a wrong note in an already queued response before invoking", async () => {
+    const { resume, decisionId } = await approvedResume();
+    const worker = deps(new ScriptedModel([]));
+    const { runId } = await enqueueAgentTask(resume, worker);
+    await sql`
+      update public.runs
+      set payload = jsonb_set(payload, '{responses,0,response,note}', '"wrong note"')
+      where id = ${runId}
+    `;
+    const invoke = vi.spyOn(Agent.prototype, "invoke");
+    await expect(executeQueuedAgentRun(runId, worker)).rejects.toThrow(
+      "has not been recorded by this host",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect((await decisionHold(decisionId))?.applied_run_id).toBeNull();
+  });
+
+  it("requires proof before a retry and stops at three setup failures", async () => {
+    const { resume, decisionId } = await approvedResume();
+    const worker = deps(new ScriptedModel([]));
+    const { runId } = await enqueueAgentTask(resume, worker);
+    const invoke = vi.spyOn(Agent.prototype, "invoke");
+    vi.spyOn(agent, "buildAgent").mockImplementation(() => {
+      throw new Error("setup failed");
+    });
+    // Drop the reply after the first terminal write commits. The worker
+    // cannot run its separate release query, leaving the decision claimed.
+    const dropReply = new Proxy(sql, {
+      apply(target, receiver, args) {
+        const query = Reflect.apply(target, receiver, args);
+        if (
+          Array.isArray(args[0]) &&
+          args[0].join(" ").includes("set status = 'failed'")
+        ) {
+          return Promise.resolve(query).then(() => {
+            throw new Error("lost reply");
+          });
+        }
+        return query;
+      },
+    });
+    for (const attempt of [1, 2, 3]) {
+      if (attempt > 1) {
+        expect(await enqueueAgentTask(resume, worker)).toMatchObject({ runId });
+        expect((await decisionHold(decisionId))?.applied_run_id).toBeNull();
+      }
+      const current = attempt === 1 ? { ...worker, db: dropReply } : worker;
+      await expect(executeQueuedAgentRun(runId, current)).rejects.toThrow(
+        attempt === 1 ? "lost reply" : "setup failed",
+      );
+      expect(await decisionHold(decisionId)).toEqual({
+        applied_run_id: attempt === 1 ? runId : null,
+        application_error: attempt === 1 ? null : "setup failed",
+      });
+      expect(
+        await sql`
+        select status, request_attempt_count, result->'resume_not_invoked' as proof
+        from public.runs where id = ${runId}
+      `,
+      ).toEqual([
+        { status: "failed", request_attempt_count: attempt, proof: true },
+      ]);
+    }
+    await expect(enqueueAgentTask(resume, worker)).rejects.toThrow(
+      "retry limit",
+    );
+    expect(await loadHostDecisions(sql, homeId, hostId)).toMatchObject([
+      { recovery: { status: "exhausted" } },
+    ]);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("cannot prove safety from the attempt count when a prior claim survived", async () => {
+    const { resume, decisionId } = await approvedResume();
+    const worker = deps(new ScriptedModel([]));
+    const { runId } = await enqueueAgentTask(resume, worker);
+    await sql`update public.pending_decisions set applied_run_id = ${runId} where id = ${decisionId}`;
+    const invoke = vi.spyOn(Agent.prototype, "invoke");
+    await expect(executeQueuedAgentRun(runId, worker)).rejects.toThrow(
+      "already being applied",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+    expect(
+      await sql`
+      select status, result->'resume_not_invoked' as proof from public.runs where id = ${runId}
+    `,
+    ).toEqual([{ status: "failed", proof: null }]);
+  });
+
+  it.each(["expired", "changed answer"])(
+    "refuses an audit on a live token with %s evidence",
+    async (condition) => {
+      const { resume, decisionId } = await approvedResume();
+      const worker = deps(new ScriptedModel([{ text: "Held" }]));
+      const { runId } = await enqueueAgentTask(resume, worker);
+      afterInvocation(() =>
+        condition === "expired"
+          ? sql`update public.runs set deadline_at = now() where id = ${runId}`
+          : sql`update public.pending_decisions set note = 'different' where id = ${decisionId}`,
+      );
+      await expect(executeQueuedAgentRun(runId, worker)).rejects.toThrow(
+        condition === "expired" ? "no longer active" : "has not been recorded",
+      );
+      expect(await holds()).toHaveLength(1);
+      expect(await appliedAudits(runId)).toHaveLength(0);
+      expect(
+        await sql`
+      select status, result->'resume_not_invoked' as proof from public.runs where id = ${runId}
+    `,
+      ).toEqual([{ status: "failed", proof: null }]);
+    },
+  );
+
+  it.each(["queued", "immediate"])(
+    "uses the original language after a retry in a different locale (%s)",
+    async (mode) => {
+      const { resume } = await approvedResume();
+      const worker = deps(new ScriptedModel([{ text: "Held" }]));
+      const { runId } = await enqueueAgentTask(
+        { ...resume, locale: "es" },
+        worker,
+      );
+      await sql`update runs set status='failed',execution_attempt_count=1,result='{"resume_not_invoked":true}',finished_at=now() where id=${runId}`;
+      if (mode === "queued") await enqueueAgentTask(resume, worker);
+      const result =
+        mode === "queued"
+          ? await executeQueuedAgentRun(runId, worker)
+          : await runAgentTask(resume, worker);
+      expect(result.runId).toBe(runId);
+      expect(result.summary).toContain("| Revisión del anfitrión | Aprobada |");
+    },
+  );
+
+  it("recovers an expired lease before the decision was claimed", async () => {
+    const { resume } = await approvedResume();
+    const worker = deps(new ScriptedModel([{ text: "Held" }]));
+    const { runId } = await enqueueAgentTask(resume, worker);
+    await sql`
+      update public.runs set status = 'running', queue_claim_token = ${randomUUID()},
+        queue_claimed_at = now() - interval '5 minutes',
+        execution_attempt_count = 1, deadline_at = now() - interval '1 minute'
+      where id = ${runId}
+    `;
+    expect(await reconcileStaleRuns(sql, homeId)).toBe(1);
+    expect(await executeQueuedAgentRun(runId, worker)).toMatchObject({
+      runId,
+      status: "completed",
+    });
+    expect(await appliedAudits(runId)).toHaveLength(1);
+  });
+
+  it("stops a replacement before a second invocation after a committed hold", async () => {
+    const { resume, decisionId } = await approvedResume();
+    const worker = deps(new ScriptedModel([{ text: "Held" }]));
+    const { runId } = await enqueueAgentTask(resume, worker);
+    const invoke = afterInvocation(async () => {
+      expect(await holds()).toHaveLength(1);
+      await sql`update public.runs set deadline_at = now() where id = ${runId}`;
+      expect(await reconcileStaleRuns(sql, homeId)).toBe(1);
+    });
+
+    await expect(executeQueuedAgentRun(runId, worker)).rejects.toThrow(
+      "no longer active",
+    );
+    expect((await decisionHold(decisionId))?.applied_run_id).toBe(runId);
+    expect(await appliedAudits(runId)).toHaveLength(0);
+    await expect(executeQueuedAgentRun(runId, worker)).rejects.toThrow(
+      "already being applied",
+    );
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(await holds()).toHaveLength(1);
+    expect(await appliedAudits(runId)).toHaveLength(0);
+    expect(
+      await sql`
+      select status, execution_attempt_count, result->'resume_not_invoked' as proof
+      from public.runs where id = ${runId}
+    `,
+    ).toEqual([{ status: "failed", execution_attempt_count: 2, proof: null }]);
+    await expect(enqueueAgentTask(resume, worker)).rejects.toThrow("review");
+    expect(await loadHostDecisions(sql, homeId, hostId)).toMatchObject([
+      { recovery: { status: "review" } },
+    ]);
+  });
+
+  it("refuses a second legacy queue entry when another locale may have committed the hold", async () => {
+    const { resume } = await approvedResume();
+    const worker = deps(new ScriptedModel([{ text: "Held" }]));
+    const { runId } = await enqueueAgentTask(resume, worker);
+    const invoke = afterInvocation(async () => {
+      throw new Error("failed after hold");
+    });
+    await expect(executeQueuedAgentRun(runId, worker)).rejects.toThrow(
+      "failed after hold",
+    );
+    expect(await holds()).toHaveLength(1);
+    expect(await appliedAudits(runId)).toHaveLength(0);
+    const other = agentTaskSchema.parse({
+      ...resume,
+      locale: "es",
+    }) as typeof resume;
+    const [duplicate] = await sql<
+      { id: string }[]
+    >`insert into runs(home_id,session_id,task,payload,status,intent_key,queue_available_at)
+      values(${homeId},${other.sessionId},'resume',${JSON.stringify(other)}::text::jsonb,'queued',${resumeIntentKey(other)},now())
+      returning id`;
+    const outcome = await executeQueuedAgentRun(duplicate!.id, worker).catch(
+      (error) => error,
+    );
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(outcome).toBeInstanceOf(Error);
+    expect(outcome.message).toMatch(/review/);
+    expect(await holds()).toHaveLength(1);
+    expect(await appliedAudits(duplicate!.id)).toHaveLength(0);
+  });
+
+  it("rejects a late success after another worker takes the token", async () => {
+    const { resume, decisionId } = await approvedResume();
+    const worker = deps(new ScriptedModel([{ text: "Held" }]));
+    const { runId } = await enqueueAgentTask(resume, worker);
+    const newToken = randomUUID();
+    afterInvocation(
+      () => sql`
+      update public.runs set queue_claim_token = ${newToken} where id = ${runId}
+    `,
+    );
+    await expect(executeQueuedAgentRun(runId, worker)).rejects.toThrow(
+      "no longer active",
+    );
+    expect(
+      await sql`
+      select id from public.runs where status = 'running' and queue_claim_token = ${newToken}
+    `,
+    ).toEqual([{ id: runId }]);
+    expect(await decisionHold(decisionId)).toEqual({
+      applied_run_id: runId,
+      application_error: null,
+    });
+    expect(await appliedAudits(runId)).toHaveLength(0);
+  });
+
   it("keeps a reclaimed decision when the worker that lost its lease fails", async () => {
     const { resume, decisionId } = await approvedResume();
     const newClaimToken = randomUUID();
@@ -280,6 +538,29 @@ describe("interrupt and resume", () => {
     });
   });
 });
+
+function afterInvocation(beforeReturn: () => Promise<unknown>) {
+  const invoke = Agent.prototype.invoke;
+  return vi
+    .spyOn(Agent.prototype, "invoke")
+    .mockImplementationOnce(async function (this: Agent, ...args) {
+      const result = await invoke.apply(this, args);
+      await beforeReturn();
+      return result;
+    });
+}
+
+function holds() {
+  return sql`
+    select id from public.visits where invitation_id = ${invitationId} and status = 'hold'
+  `;
+}
+
+function appliedAudits(runId: string) {
+  return sql`
+    select id from public.audit_events where run_id = ${runId} and kind = 'decision_applied'
+  `;
+}
 
 async function approvedResume() {
   const first = await runAgentTask(

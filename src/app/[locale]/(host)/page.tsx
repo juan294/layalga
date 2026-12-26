@@ -8,6 +8,7 @@ import { after } from "next/server";
 
 import { verifiedHostDecisionContext } from "@/agent/host-decision-context";
 import { SystemClock } from "@/core/clock";
+import { loadHostDecisions } from "@/core/decisions/host-decision";
 import { sqlClient } from "@/core/db/client";
 import { getDatabaseConnection } from "@/core/db/client";
 import { dispatchHostEmailPingsSafely } from "@/core/notifications/email-outbox";
@@ -52,17 +53,6 @@ interface HostPageProps {
   }>;
 }
 
-interface DecisionRow {
-  id: string;
-  status: "pending" | "approved" | "declined";
-  family_name: string | null;
-  reason: unknown;
-  note: string | null;
-  application_error: string | null;
-  overlap_count: number;
-  created_at: Date | string;
-}
-
 export default async function HostTodayPage({
   params,
   searchParams,
@@ -83,63 +73,21 @@ export default async function HostTodayPage({
   const monthWindow = calendarMonthWindow(currentMonth);
 
   const query = await searchParams;
-  const [decisionRows, hubStatuses, parties, history, stayRequests] = await Promise.all([
-    sql<DecisionRow[]>`
-      select pd.id, pd.status, p.family_name,
-        pd.reason, pd.note, pd.application_error, pd.created_at,
-        case
-          when pd.reason->>'stayApprovalHash' ~ '^[0-9a-f]{64}$'
-            and pd.reason#>>'{requestedDraft,stay,0}' is not null
-            and pd.reason#>>'{requestedDraft,stay,1}' is not null
-          then (
-            select count(*)::integer
-            from public.visits other
-            where other.home_id = pd.home_id
-              and other.status <> 'cancelled'
-              and case
-                when rn.payload->>'visitId' ~* '^[0-9a-f-]{36}$'
-                then other.id <> (rn.payload->>'visitId')::uuid
-                else true
-              end
-              and other.stay && daterange(
-                (pd.reason#>>'{requestedDraft,stay,0}')::date,
-                (pd.reason#>>'{requestedDraft,stay,1}')::date,
-                '[)'
-              )
-          )
-          else 0
-        end as overlap_count
-      from public.pending_decisions pd
-      join public.runs rn on rn.id = pd.run_id
-      left join public.visits v on v.id = pd.visit_id
-      left join public.invitations i on i.id = coalesce(
-        v.invitation_id,
-        case when rn.payload->>'invitationId' ~* '^[0-9a-f-]{36}$'
-          then (rn.payload->>'invitationId')::uuid else null end
-      )
-      left join public.parties p on p.id = coalesce(v.party_id, i.party_id)
-      where pd.home_id = ${host.homeId}
-        and (
-          pd.status = 'pending'
-          or (
-            pd.status in ('approved', 'declined')
-            and pd.applied_run_id is null
-          )
-        )
-      order by pd.created_at
-    `,
-    loadHubStatuses(getDatabaseConnection().db, host.homeId, host.id, [
-      monthWindow.from,
-      monthWindow.to,
-    ]),
-    sql<
-      {
-        id: string;
-        family_name: string;
-        last_invite: string | null;
-        last_stay: string | null;
-      }[]
-    >`
+  const [decisionRows, hubStatuses, parties, history, stayRequests] =
+    await Promise.all([
+      loadHostDecisions(sql, host.homeId, host.id),
+      loadHubStatuses(getDatabaseConnection().db, host.homeId, host.id, [
+        monthWindow.from,
+        monthWindow.to,
+      ]),
+      sql<
+        {
+          id: string;
+          family_name: string;
+          last_invite: string | null;
+          last_stay: string | null;
+        }[]
+      >`
       select p.id, p.family_name,
         (select max(i.created_at)::text from public.invitations i where i.party_id = p.id and i.home_id = p.home_id) as last_invite,
         (select max(lower(v.stay))::text from public.visits v where v.party_id = p.id
@@ -147,9 +95,9 @@ export default async function HostTodayPage({
       from public.parties p where p.home_id = ${host.homeId}
       order by p.family_name, last_invite desc nulls last, p.id
     `,
-    captureHistory(host, query.capturePage),
-    listHostPendingStayRequests(host),
-  ]);
+      captureHistory(host, query.capturePage),
+      listHostPendingStayRequests(host),
+    ]);
   const selected = history.rows.find((row) => row.id === query.captureRun);
   const statusLabel = await getTranslations({
     locale: safeLocale,
@@ -185,7 +133,7 @@ export default async function HostTodayPage({
           ? t("decisions.overlapSummary", { count: decision.overlap_count })
           : null,
       note: decision.note,
-      applicationFailed: decision.application_error !== null,
+      recovery: decision.recovery,
       requestedStay: context
         ? formatDateStay(context.stay, safeLocale)
         : t("decisions.stayUnavailable"),
@@ -271,26 +219,7 @@ export default async function HostTodayPage({
           <h2 style={headingStyle}>{t("decisions.title")}</h2>
           <PendingDecisions
             decisions={decisions}
-            labels={{
-              empty: t("decisions.empty"),
-              reason: t("decisions.reason"),
-              requestedStay: t("decisions.requestedStay"),
-              createdAt: t("decisions.createdAt"),
-              requestDetail: t("decisions.requestDetail"),
-              overlap: t("decisions.overlap"),
-              note: t("decisions.note"),
-              notePlaceholder: t("decisions.notePlaceholder"),
-              approve: t("decisions.approve"),
-              approving: t("decisions.approving"),
-              decline: t("decisions.decline"),
-              declining: t("decisions.declining"),
-              retryApproved: t("decisions.retryApproved"),
-              retryApproving: t("decisions.retryApproving"),
-              retryDeclined: t("decisions.retryDeclined"),
-              retryDeclining: t("decisions.retryDeclining"),
-              retryHelp: t("decisions.retryHelp"),
-              applying: t("decisions.applying"),
-            }}
+            labels={messages.Host.decisions}
             locale={safeLocale}
           />
         </section>
