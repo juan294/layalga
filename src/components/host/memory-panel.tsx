@@ -9,6 +9,7 @@ import {
   quietButtonStyle,
   rule,
 } from "./host-styles";
+import { HostSettingForm } from "./host-setting-form";
 import { displayRecords, type MemoryRecordItem } from "./memory-record-display";
 
 export type { MemoryRecordItem };
@@ -16,7 +17,7 @@ export type { MemoryRecordItem };
 export interface MemoryPartyRecords {
   partyId: string;
   partyName: string;
-  records: MemoryRecordItem[];
+  records: MemoryRecordItem[] | null;
 }
 
 export interface MemoryPanelLabels {
@@ -24,6 +25,9 @@ export interface MemoryPanelLabels {
   title: string;
   description: string;
   recordsEmpty: string;
+  unavailable: string;
+  reload: string;
+  erased: string;
   forget: string;
 }
 
@@ -68,19 +72,39 @@ export function MemoryPanel({
               }}
             >
               <strong style={{ color: ink }}>{party.partyName}</strong>
-              <form action={forgetPartyMemoryAction}>
-                <input name="locale" type="hidden" value={locale} />
-                <input name="partyId" type="hidden" value={party.partyId} />
-                <button
-                  data-testid="forget-memory"
-                  style={quietButtonStyle}
-                  type="submit"
+              {party.records !== null ? (
+                <HostSettingForm
+                  action={forgetPartyMemoryAction}
+                  target="memory"
+                  saved={labels.erased}
                 >
-                  {labels.forget}
-                </button>
-              </form>
+                  <input name="locale" type="hidden" value={locale} />
+                  <input name="partyId" type="hidden" value={party.partyId} />
+                  <button
+                    data-testid="forget-memory"
+                    style={quietButtonStyle}
+                    type="submit"
+                  >
+                    {labels.forget}
+                  </button>
+                </HostSettingForm>
+              ) : null}
             </div>
-            {party.records.length > 0 ? (
+            {party.records === null ? (
+              <p role="alert">
+                {labels.unavailable}{" "}
+                <a
+                  href={`/${locale}/guests`}
+                  style={{
+                    ...quietButtonStyle,
+                    display: "inline-flex",
+                    alignItems: "center",
+                  }}
+                >
+                  {labels.reload}
+                </a>
+              </p>
+            ) : party.records.length > 0 ? (
               <ul
                 style={{ listStyle: "none", margin: "0.5rem 0 0", padding: 0 }}
               >

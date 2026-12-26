@@ -286,6 +286,24 @@ describe("guest room actions", () => {
     );
   });
 
+  test("reopens the invitation if access expired during a change or reconfirmation", async () => {
+    mocks.loadGuestInvitation.mockResolvedValue(null);
+    const form = new FormData();
+    form.set("token", "guest-token");
+    form.set("locale", "es");
+    form.set("message", "Llegaremos tarde");
+    await expect(
+      requestGuestChange({ status: "idle" }, form),
+    ).rejects.toMatchObject({ digest: "NEXT_REDIRECT;test" });
+    await expect(reconfirmGuest(form)).rejects.toMatchObject({
+      digest: "NEXT_REDIRECT;test",
+    });
+    expect(mocks.redirect).toHaveBeenCalledTimes(2);
+    expect(mocks.redirect).toHaveBeenCalledWith("/es/g/guest-token");
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+    expect(mocks.applyGuestReconfirmation).not.toHaveBeenCalled();
+  });
+
   test("applies a guest reconfirmation and returns to the token route", async () => {
     mocks.loadGuestInvitation.mockResolvedValue({
       id: invitationId,

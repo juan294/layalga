@@ -184,8 +184,7 @@
         "pending": "Saving…",
         "saved": "Saved.",
         "invalid": "Check the dates, room selection and required details. The end date must be after the start date.",
-        "conflict": "This change conflicts with an existing booking or room restriction. Review the ledger and try again.",
-        "failed": "The change could not be saved. Try again."
+        "conflict": "This change conflicts with an existing booking or room restriction. Review the ledger and try again."
       },
       "eyebrow": "House plan",
       "title": "Room ledger",
@@ -329,7 +328,10 @@
       "eyebrow": "Returning guests",
       "title": "What L’Ayalga remembers",
       "description": "The coordinator recalls each family's arrival habits, room needs, pets, and accessibility notes across invitations. Forget erases everything remembered about a family.",
-      "recordsEmpty": "Nothing is remembered about this family yet.",
+      "recordsEmpty": "No records to show for this family.",
+      "unavailable": "We could not load this family’s records.",
+      "reload": "Reload records",
+      "erased": "Deletion finished and was recorded.",
       "forget": "Forget this family",
       "remembered": "The house remembers"
     },
@@ -495,7 +497,6 @@
     "arrivalTime": "Arrival time",
     "notes": "Information for your hosts",
     "submitInvalid": "Check the guest details and selected stay.",
-    "submitFailed": "The stay could not be submitted.",
     "submitting": "Submitting stay…",
     "submitStay": "Submit stay",
     "stayLabel": "Stay",
@@ -620,13 +621,25 @@
       "escalationSent": "Both hosts received the escalation."
     }
   },
+  "Connection": {
+    "offline": "Connection lost. Keep this page open. Check any recent change before sending it again.",
+    "waiting": "Still waiting. Keep this page open.",
+    "unknown": "We could not confirm the result.",
+    "check": "Check in a new tab",
+    "invitation": "Check your invitation or visit. If the result is unclear, ask the host before sending again.",
+    "email": "Check email settings for this invitation before requesting another message. If the visit is missing, use the original invitation or My visits, or ask your host.",
+    "rooms": "Check the room ledger before saving these changes again.",
+    "settings": "Check your saved settings before trying again.",
+    "memory": "Some records may already be gone. Check what remains before choosing Forget again.",
+    "search": "Your search is still running. Your text will stay here."
+  },
   "RouteStates": {
     "loadingEyebrow": "Household ledger",
     "loadingTitle": "Opening the ledger…",
     "loadingBody": "We are gathering the latest household record.",
     "errorEyebrow": "Household ledger",
     "errorTitle": "This page could not be opened.",
-    "errorBody": "The household record is safe. Try opening this page again.",
+    "errorBody": "Your last change may have been saved. Open the page again to check before you send it again.",
     "retry": "Try again",
     "home": "Go to the ledger"
   },
@@ -656,8 +669,7 @@
     "publish": "Publish household",
     "unpublish": "Unpublish household",
     "saved": "Listing updated.",
-    "invalid": "Enter a public household name between 2 and 80 characters.",
-    "failed": "The listing could not be updated. Try again."
+    "invalid": "Enter a public household name between 2 and 80 characters."
   },
   "HouseholdPolicy": {
     "title": "Household rules",
@@ -671,8 +683,7 @@
     "reload": "Reload and review current rules",
     "errors": {
       "invalid": "Choose a whole number from 1 to 20.",
-      "stale": "Another host updated the rules. Review the current rules before saving again.",
-      "failed": "The rules could not be saved. Please try again."
+      "stale": "Another host updated the rules. Review the current rules before saving again."
     }
   },
   "GuestDeliveryHost": {

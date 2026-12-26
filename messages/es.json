@@ -184,8 +184,7 @@
         "pending": "Guardando…",
         "saved": "Guardado.",
         "invalid": "Revisa las fechas, las habitaciones y los datos obligatorios. La fecha final debe ser posterior a la inicial.",
-        "conflict": "Este cambio entra en conflicto con una reserva o restricción existente. Revisa el libro de habitaciones y vuelve a intentarlo.",
-        "failed": "No se pudo guardar el cambio. Vuelve a intentarlo."
+        "conflict": "Este cambio entra en conflicto con una reserva o restricción existente. Revisa el libro de habitaciones y vuelve a intentarlo."
       },
       "eyebrow": "Plano de la casa",
       "title": "Libro de habitaciones",
@@ -329,7 +328,10 @@
       "eyebrow": "Huéspedes recurrentes",
       "title": "Lo que L’Ayalga recuerda",
       "description": "El coordinador recuerda los hábitos de llegada, las necesidades de habitación, las mascotas y las notas de accesibilidad de cada familia entre invitaciones. Olvidar borra todo lo recordado sobre una familia.",
-      "recordsEmpty": "Todavía no se recuerda nada sobre esta familia.",
+      "recordsEmpty": "No hay registros que mostrar para esta familia.",
+      "unavailable": "No se han podido cargar los registros de esta familia.",
+      "reload": "Volver a cargar los registros",
+      "erased": "Se ha completado y registrado el borrado.",
       "forget": "Olvidar a esta familia",
       "remembered": "La casa recuerda"
     },
@@ -495,7 +497,6 @@
     "arrivalTime": "Hora de llegada",
     "notes": "Información para tus anfitriones",
     "submitInvalid": "Revisa los datos del grupo y la estancia elegida.",
-    "submitFailed": "No se pudo enviar la estancia.",
     "submitting": "Enviando estancia…",
     "submitStay": "Enviar estancia",
     "stayLabel": "Estancia",
@@ -620,13 +621,25 @@
       "escalationSent": "Los dos anfitriones recibieron el aviso."
     }
   },
+  "Connection": {
+    "offline": "Se ha perdido la conexión. Mantén esta página abierta. Comprueba los últimos cambios antes de volver a enviarlos.",
+    "waiting": "Seguimos esperando. Mantén esta página abierta.",
+    "unknown": "No hemos podido confirmar el resultado.",
+    "check": "Comprobar en otra pestaña",
+    "invitation": "Revisa tu invitación o visita. Si tienes dudas, consulta al anfitrión antes de volver a enviar.",
+    "email": "Revisa las preferencias de correo de esta invitación antes de pedir otro mensaje. Si no ves la visita, abre la invitación original o Mis visitas, o consulta al anfitrión.",
+    "rooms": "Revisa el libro de habitaciones antes de volver a guardar estos cambios.",
+    "settings": "Comprueba los ajustes guardados antes de volver a intentarlo.",
+    "memory": "Es posible que ya se hayan borrado algunos registros. Revisa cuáles quedan antes de volver a elegir Olvidar.",
+    "search": "La búsqueda sigue en curso. Tu texto se mantendrá aquí."
+  },
   "RouteStates": {
     "loadingEyebrow": "Libro del hogar",
     "loadingTitle": "Abriendo el libro…",
     "loadingBody": "Estamos reuniendo el registro más reciente del hogar.",
     "errorEyebrow": "Libro del hogar",
     "errorTitle": "No se pudo abrir esta página.",
-    "errorBody": "El registro del hogar está a salvo. Intenta abrir esta página de nuevo.",
+    "errorBody": "Es posible que se haya guardado el último cambio. Abre la página de nuevo para comprobarlo antes de volver a enviarlo.",
     "retry": "Intentar de nuevo",
     "home": "Ir al libro"
   },
@@ -656,8 +669,7 @@
     "publish": "Publicar la casa",
     "unpublish": "Retirar la publicación",
     "saved": "Se ha actualizado la ficha.",
-    "invalid": "Escribe un nombre público de entre 2 y 80 caracteres.",
-    "failed": "No se ha podido actualizar la ficha. Inténtalo de nuevo."
+    "invalid": "Escribe un nombre público de entre 2 y 80 caracteres."
   },
   "HouseholdPolicy": {
     "title": "Normas de la casa",
@@ -671,8 +683,7 @@
     "reload": "Recargar y revisar las normas actuales",
     "errors": {
       "invalid": "Elige un número entero entre 1 y 20.",
-      "stale": "Otro anfitrión ha actualizado las normas. Revisa las normas actuales antes de volver a guardar.",
-      "failed": "No se han podido guardar las normas. Inténtalo de nuevo."
+      "stale": "Otro anfitrión ha actualizado las normas. Revisa las normas actuales antes de volver a guardar."
     }
   },
   "GuestDeliveryHost": {

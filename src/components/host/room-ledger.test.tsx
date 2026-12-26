@@ -27,7 +27,7 @@ const LABELS: RoomLedgerLabels = {
   feedback: {
     pending: "pending",
     saved: "saved",
-    errors: { invalid: "invalid", conflict: "conflict", failed: "failed" },
+    errors: { invalid: "invalid", conflict: "conflict" },
   },
   doorStripLabel: "doorStripLabel",
   inventoryTitle: "inventoryTitle",

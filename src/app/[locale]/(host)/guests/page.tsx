@@ -22,7 +22,9 @@ export default async function HostGuestsPage({
   const envConfig = parseServerEnvironment();
 
   const memoryParties =
-    envConfig.memory === "agentcore" && envConfig.memoryId && envConfig.awsRegion
+    envConfig.memory === "agentcore" &&
+    envConfig.memoryId &&
+    envConfig.awsRegion
       ? await loadHostMemoryPanel(
           getDatabaseConnection().db,
           host.homeId,
@@ -35,15 +37,16 @@ export default async function HostGuestsPage({
     (party) => ({
       partyId: party.partyId,
       partyName: party.partyName,
-      records: party.records.map((record) => ({
-        id: record.id,
-        text: record.text,
-        createdAtLabel: formatHouseholdDateTime(
-          record.createdAt.toISOString(),
-          safeLocale,
-          timeZone,
-        ),
-      })),
+      records:
+        party.records?.map((record) => ({
+          id: record.id,
+          text: record.text,
+          createdAtLabel: formatHouseholdDateTime(
+            record.createdAt.toISOString(),
+            safeLocale,
+            timeZone,
+          ),
+        })) ?? null,
     }),
   );
 
@@ -59,6 +62,9 @@ export default async function HostGuestsPage({
           description: t("memory.description"),
           recordsEmpty: t("memory.recordsEmpty"),
           forget: t("memory.forget"),
+          unavailable: t("memory.unavailable"),
+          reload: t("memory.reload"),
+          erased: t("memory.erased"),
         }}
       />
     </>

@@ -1,9 +1,13 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { MAX_GUEST_MESSAGE_LENGTH } from "@/agent/task-limits";
+import {
+  ActionRecovery,
+  useRecoverableAction,
+} from "@/components/recoverable-action";
 import type {
   GuestChangeAction,
   GuestChangeState,
@@ -24,12 +28,15 @@ export function GuestChangeForm({
   action: GuestChangeAction;
 }) {
   const t = useTranslations("Guest");
-  const [state, formAction] = useActionState(action, initialState);
+  const { state, formProps, pending, uncertain } = useRecoverableAction(
+    action,
+    initialState,
+  );
   const [message, setMessage] = useState("");
-  const invalid = state.status === "error";
+  const invalid = state.status === "error" && !uncertain && !pending;
 
   return (
-    <form action={formAction} className={styles.changeForm}>
+    <form {...formProps} className={styles.changeForm} aria-busy={pending}>
       {token ? <input name="token" type="hidden" value={token} /> : null}
       <input name="locale" type="hidden" value={locale} />
       <label className={styles.field} htmlFor="guest-change-message">
@@ -46,6 +53,7 @@ export function GuestChangeForm({
           name="message"
           onChange={(event) => setMessage(event.target.value)}
           placeholder={t("requestChangePlaceholder")}
+          readOnly={pending}
           required
           rows={3}
           value={message}
@@ -54,7 +62,7 @@ export function GuestChangeForm({
       <small id="guest-change-help">
         {t("requestChangeLimit", { max: MAX_GUEST_MESSAGE_LENGTH })}
       </small>
-      {state.status === "error" ? (
+      {invalid ? (
         <p className={styles.notice} id="guest-change-error" role="alert">
           {state.error === "empty"
             ? t("requestChangeEmpty")
@@ -64,8 +72,14 @@ export function GuestChangeForm({
       <GuestActionButton
         className={styles.secondaryButton}
         label={t("requestChange")}
+        pending={pending}
         pendingLabel={t("requestingChange")}
         testId="request-change"
+      />
+      <ActionRecovery
+        pending={pending}
+        uncertain={uncertain}
+        target="invitation"
       />
     </form>
   );

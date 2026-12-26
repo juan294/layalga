@@ -25,17 +25,19 @@ vi.mock("@/core/db/client", () => ({
 }));
 vi.mock("@/core/rooms/operations", async (original) => ({
   ...(await original<object>()),
-  applyRoomActionProposal: vi.fn(),
+  applyRoomActionProposal: vi.fn().mockResolvedValue(false),
   cancelPrivateRoomBlock: vi.fn(),
   createPrivateRoomBlock: vi.fn(),
   createRoomAvailabilityOverride: vi.fn(),
   createRoomInventory: vi.fn(),
-  dismissRoomActionProposal: vi.fn(),
+  dismissRoomActionProposal: vi.fn().mockResolvedValue(false),
   removeRoomAvailabilityOverride: vi.fn(),
   updateRoomInventory: mocks.updateRoomInventory,
 }));
 
 import {
+  applyRoomProposalAction,
+  dismissRoomProposalAction,
   requestRoomProposalAction,
   updateRoomInventoryAction,
 } from "./room-actions";
@@ -102,6 +104,22 @@ describe("host room actions", () => {
     );
     expect(mocks.revalidatePath).toHaveBeenCalledTimes(1);
   });
+
+  test.each([
+    ["apply", applyRoomProposalAction],
+    ["dismiss", dismissRoomProposalAction],
+  ] as const)(
+    "requires a fresh review when a second host has already resolved the proposal (%s)",
+    async (_name, action) => {
+      const form = new FormData();
+      form.set("proposalId", crypto.randomUUID());
+      expect(await action(form)).toEqual({
+        status: "error",
+        error: "conflict",
+      });
+      expect(mocks.revalidatePath).toHaveBeenCalledWith("/en/rooms");
+    },
+  );
 
   test("queues a home-scoped room request and leaves application to the host", async () => {
     mocks.enqueue.mockResolvedValue({ runId: "run-room-1" });

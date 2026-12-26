@@ -39,7 +39,14 @@ export type {
   GuestSubmitState,
 } from "@/core/booking/guest-actions";
 
+// A return link in another tab can switch the session while this draft is open.
+async function matchingSession(expectedInvitationId: string) {
+  const session = await getCurrentGuestInvitation();
+  return session?.invitationId === expectedInvitationId ? session : null;
+}
+
 export async function findGuestOptionsSession(
+  expectedInvitationId: string,
   _previous: GuestOptionState,
   formData: FormData,
 ): Promise<GuestOptionState> {
@@ -51,7 +58,7 @@ export async function findGuestOptionsSession(
   }
 
   try {
-    const session = await getCurrentGuestInvitation();
+    const session = await matchingSession(expectedInvitationId);
     if (!session) {
       return { status: "error", options: [], error: "not_found" };
     }
@@ -71,10 +78,11 @@ export async function findGuestOptionsSession(
 }
 
 export async function submitGuestVisitSession(
+  expectedInvitationId: string,
   _previous: GuestSubmitState,
   formData: FormData,
 ): Promise<GuestSubmitState> {
-  const session = await getCurrentGuestInvitation();
+  const session = await matchingSession(expectedInvitationId);
   if (!session) return { status: "error", error: "not_found" };
 
   const parsed = guestSessionSubmitInput.safeParse(
@@ -100,13 +108,13 @@ export async function submitGuestVisitSession(
 }
 
 export async function requestGuestChangeSession(
-  previous: GuestChangeState,
+  expectedInvitationId: string,
+  _previous: GuestChangeState,
   formData: FormData,
 ): Promise<GuestChangeState> {
-  const session = await getCurrentGuestInvitation();
-  if (!session) return previous;
-
   const locale = formData.get("locale") === "es" ? "es" : "en";
+  const session = await matchingSession(expectedInvitationId);
+  if (!session) redirect(`/${locale}/guest`);
   const checked = guestChangeMessage(formData);
   if ("status" in checked) return checked;
   try {
@@ -114,13 +122,13 @@ export async function requestGuestChangeSession(
       { invitationId: session.invitationId },
       locale,
     );
-    if (!invitation) return previous;
+    if (!invitation) redirect(`/${locale}/guest`);
     const result = await requestGuestChangeCore(
       invitation,
       checked.message,
       locale,
     );
-    if (!result) return previous;
+    if (!result) redirect(`/${locale}/guest`);
     if (result.cancellationRequested)
       redirect(`/${locale}/guest?cancel=review#cancel-request`);
     redirect(
@@ -134,19 +142,19 @@ export async function requestGuestChangeSession(
   }
 }
 
-export async function reconfirmGuestSession(formData: FormData): Promise<void> {
-  const session = await getCurrentGuestInvitation();
-  if (!session) return;
-
+export async function reconfirmGuestSession(
+  expectedInvitationId: string,
+  formData: FormData,
+): Promise<void> {
   const locale = formData.get("locale") === "es" ? "es" : "en";
+  const session = await matchingSession(expectedInvitationId);
+  if (!session) redirect(`/${locale}/guest`);
   try {
     const invitation = await loadGuestInvitation(
       { invitationId: session.invitationId },
       locale,
     );
-    if (!invitation) return;
-    const applied = await reconfirmGuestCore(invitation);
-    if (!applied) return;
+    if (invitation) await reconfirmGuestCore(invitation);
     redirect(`/${locale}/guest`);
   } catch (error) {
     if (isRedirectError(error)) throw error;

@@ -92,9 +92,29 @@ describe("guest contact authority", () => {
       verifiedEmail: "verified@example.com",
     });
   });
-  it("cannot open a session invitation when its return capability no longer resolves", async () => {
-    mocks.current.mockResolvedValue(null);
-    expect(await resolveGuestContactAuthority({ kind: "session" })).toBeNull();
-    expect(mocks.id).not.toHaveBeenCalled();
+  it.each([null, { invitationId: "another-invitation" }])(
+    "rejects a revoked or switched session (%j) before loading a contact",
+    async (session) => {
+      mocks.current.mockResolvedValue(session);
+      expect(
+        await resolveGuestContactAuthority({
+          kind: "session",
+          invitationId: invitation.id,
+        }),
+      ).toBeNull();
+      expect(mocks.id).not.toHaveBeenCalled();
+    },
+  );
+
+  it("uses the current session when it still matches the open invitation", async () => {
+    mocks.current.mockResolvedValue({ invitationId: invitation.id });
+    expect(
+      await resolveGuestContactAuthority({
+        kind: "session",
+        invitationId: invitation.id,
+      }),
+    ).toMatchObject({
+      authority: { invitationId: invitation.id },
+    });
   });
 });

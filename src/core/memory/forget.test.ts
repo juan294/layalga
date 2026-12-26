@@ -234,6 +234,68 @@ describe("forgetPartyMemory", () => {
     }
   });
 
+  it("requires another explicit erasure after a partial batch or an audit failure", async () => {
+    const [home] = await sql<{ id: string }[]>`
+      insert into public.homes (name, timezone) values ('Interrupted forget', 'Europe/Madrid')
+      returning id
+    `;
+    const homeId = home!.id;
+    const partyId = crypto.randomUUID();
+    const records = new Set(Array.from({ length: 101 }, (_, i) => String(i)));
+    const batches: number[] = [];
+    const client: MemoryClient = {
+      createEvent: async () => undefined,
+      listMemoryRecords: async () => ({
+        items: [...records].map((memoryRecordId) => ({
+          memoryRecordId,
+          text: "note",
+          createdAt: new Date(),
+        })),
+      }),
+      batchDeleteMemoryRecords: async ({ memoryRecordIds }) => {
+        batches.push(memoryRecordIds.length);
+        if (batches.length === 2) throw new Error("interrupted");
+        for (const id of memoryRecordIds) records.delete(id);
+      },
+      listSessions: async () => ({ items: [] }),
+      listEvents: async () => ({ items: [] }),
+      deleteEvent: async () => undefined,
+    };
+    const erase = (database: typeof sql) =>
+      forgetPartyMemory(
+        database,
+        homeId,
+        partyId,
+        "mem-test",
+        "us-east-1",
+        client,
+      );
+    const audit = () => sql`
+      select payload from public.audit_events where home_id = ${homeId} and kind = 'memory_forgotten'
+    `;
+    const readOnly = postgres(url, {
+      prepare: false,
+      connection: { default_transaction_read_only: true },
+    });
+    try {
+      await expect(erase(sql)).rejects.toThrow("interrupted");
+      expect([...records]).toEqual(["100"]);
+      expect(batches).toEqual([100, 1]);
+      expect(await audit()).toHaveLength(0);
+
+      await expect(erase(readOnly)).rejects.toMatchObject({ code: "25006" });
+      expect(records.size).toBe(0);
+      expect(batches).toEqual([100, 1, 1]);
+      expect(await audit()).toHaveLength(0);
+
+      expect(await erase(sql)).toEqual({ deletedRecords: 0, deletedEvents: 0 });
+      expect(await audit()).toHaveLength(1);
+    } finally {
+      await readOnly.end();
+      await sql`delete from public.homes where id = ${homeId}`;
+    }
+  });
+
   it("writes an audit row with zero counts when nothing is remembered", async () => {
     const [home] = await sql<{ id: string }[]>`
       insert into public.homes (name, timezone) values ('Forget empty', 'Europe/Madrid')

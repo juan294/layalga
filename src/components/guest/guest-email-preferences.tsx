@@ -1,5 +1,6 @@
 import "server-only";
 import { getTranslations } from "next-intl/server";
+import { RecoverableForm } from "@/components/recoverable-action";
 import { saveGuestEmail } from "@/app/[locale]/guest/email-actions";
 import { getDatabaseConnection } from "@/core/db/client";
 import {
@@ -71,6 +72,10 @@ export function AuthorizedGuestEmailPreferences({
 }) {
   if (!state) return <p className={styles.notice}>{t("unavailable")}</p>;
   const action = saveGuestEmail.bind(null, context, locale);
+  const href =
+    context.kind === "account"
+      ? `/${locale}/visits#guest-email-${invitationId}`
+      : undefined;
   const unavailable = process.env.EMAIL !== "ses";
   const error =
     feedback === "invalid" ||
@@ -97,7 +102,13 @@ export function AuthorizedGuestEmailPreferences({
       {unavailable ? (
         <p role="status">{t("unavailable")}</p>
       ) : (
-        <form action={action} className={styles.changeForm}>
+        <RecoverableForm
+          action={action}
+          className={styles.changeForm}
+          target="email"
+          href={href}
+          checkBeforeRetry
+        >
           {verifiedEmail ? (
             <>
               <input type="hidden" name="addressSource" value="google" />
@@ -125,10 +136,10 @@ export function AuthorizedGuestEmailPreferences({
             pendingLabel={t("pending")}
             testId="guest-email-enable"
           />
-        </form>
+        </RecoverableForm>
       )}
       {state.status === "enabled" || state.status === "unverified" ? (
-        <form action={action}>
+        <RecoverableForm action={action} target="email" href={href}>
           <input type="hidden" name="operation" value="disable" />
           <GuestActionButton
             className={styles.secondaryButton}
@@ -136,7 +147,7 @@ export function AuthorizedGuestEmailPreferences({
             pendingLabel={t("pending")}
             testId="guest-email-disable"
           />
-        </form>
+        </RecoverableForm>
       ) : null}
     </details>
   );

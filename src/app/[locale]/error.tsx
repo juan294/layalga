@@ -2,12 +2,7 @@
 
 import { useLocale, useTranslations } from "next-intl";
 
-export default function LocaleError({
-  reset,
-}: {
-  error: Error;
-  reset: () => void;
-}) {
+export default function LocaleError() {
   const locale = useLocale();
   const t = useTranslations("RouteStates");
 
@@ -18,9 +13,7 @@ export default function LocaleError({
         <h1>{t("errorTitle")}</h1>
         <p>{t("errorBody")}</p>
         <div className="route-state-actions">
-          <button onClick={reset} type="button">
-            {t("retry")}
-          </button>
+          <a href="">{t("retry")}</a>
           <a href={`/${locale}`}>{t("home")}</a>
         </div>
       </section>

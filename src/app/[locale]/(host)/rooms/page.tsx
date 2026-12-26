@@ -1,39 +1,63 @@
 import { getTranslations } from "next-intl/server";
 
 import { getDatabaseConnection } from "@/core/db/client";
-import { calendarMonthWindow, householdMonth } from "@/components/frontend-utils";
+import {
+  calendarMonthFromSearch,
+  calendarMonthWindow,
+  householdMonth,
+} from "@/components/frontend-utils";
 import { HostBreadcrumb } from "@/components/host/host-breadcrumb";
 import {
   RoomLedger,
   type RoomLedgerLabels,
 } from "@/components/host/room-ledger";
-import { labelStyle, pageHeadingStyle, panelStyle } from "@/components/host/host-styles";
+import {
+  labelStyle,
+  pageHeadingStyle,
+  panelStyle,
+} from "@/components/host/host-styles";
 import { loadHostContext } from "../host-context";
 import { loadHostRoomLedger } from "../room-data";
 
 export default async function HostRoomsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string }>;
+  searchParams: Promise<{ month?: string }>;
 }) {
   const { locale } = await params;
   const { host, locale: safeLocale, timeZone } = await loadHostContext(locale);
   const t = await getTranslations({ locale: safeLocale, namespace: "Host" });
-  const window = calendarMonthWindow(
+  const month = calendarMonthFromSearch(
+    (await searchParams).month,
     householdMonth(timeZone),
   );
-  const roomData = await loadHostRoomLedger(getDatabaseConnection().db, host.homeId, [
-    window.from,
-    window.to,
-  ]);
+  const window = calendarMonthWindow(month);
+  const roomData = await loadHostRoomLedger(
+    getDatabaseConnection().db,
+    host.homeId,
+    [window.from, window.to],
+  );
 
   return (
     <>
       <HostBreadcrumb label={t("nav.backToToday")} locale={safeLocale} />
-      <p style={labelStyle}>{t("rooms.eyebrow")}</p>
+      <p style={labelStyle}>
+        {t("rooms.eyebrow")} ·{" "}
+        {new Intl.DateTimeFormat(safeLocale, {
+          month: "long",
+          year: "numeric",
+          timeZone: "UTC",
+        }).format(month)}
+      </p>
       <h1 style={pageHeadingStyle}>{t("rooms.title")}</h1>
       <div style={{ ...panelStyle, marginTop: "1.25rem" }}>
-        <RoomLedger data={roomData} labels={roomLedgerLabels(t)} locale={safeLocale} />
+        <RoomLedger
+          data={roomData}
+          labels={roomLedgerLabels(t)}
+          locale={safeLocale}
+        />
       </div>
     </>
   );
@@ -49,7 +73,6 @@ function roomLedgerLabels(
       errors: {
         invalid: t("rooms.feedback.invalid"),
         conflict: t("rooms.feedback.conflict"),
-        failed: t("rooms.feedback.failed"),
       },
     },
     doorStripLabel: t("rooms.doorStripLabel"),

@@ -15,6 +15,7 @@ import {
   panelStyle,
   sectionGridStyle,
 } from "@/components/host/host-styles";
+import { HostSettingForm } from "@/components/host/host-setting-form";
 import { updateEmailPingsAction } from "../actions";
 import { loadHostContext } from "../host-context";
 
@@ -61,7 +62,15 @@ export default async function HostSettingsPage({
               >
                 {t("emailPings.description", { address: maskedEmail })}
               </p>
-              <form action={updateEmailPingsAction}>
+              <HostSettingForm
+                action={updateEmailPingsAction}
+                target="settings"
+                status={
+                  emailPingsEnabled
+                    ? t("emailPings.statusOn")
+                    : t("emailPings.statusOff")
+                }
+              >
                 <input name="locale" type="hidden" value={safeLocale} />
                 <input
                   name="emailPings"
@@ -73,12 +82,7 @@ export default async function HostSettingsPage({
                     ? t("emailPings.turnOff")
                     : t("emailPings.turnOn")}
                 </button>
-              </form>
-              <p style={{ color: graphite, margin: "0.75rem 0 0" }}>
-                {emailPingsEnabled
-                  ? t("emailPings.statusOn")
-                  : t("emailPings.statusOff")}
-              </p>
+              </HostSettingForm>
             </>
           ) : (
             <p style={{ color: graphite, margin: 0 }}>

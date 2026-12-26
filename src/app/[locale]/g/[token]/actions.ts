@@ -98,7 +98,7 @@ export async function submitGuestVisit(
 }
 
 export async function requestGuestChange(
-  previous: GuestChangeState,
+  _previous: GuestChangeState,
   formData: FormData,
 ): Promise<GuestChangeState> {
   const token = String(formData.get("token") ?? "");
@@ -107,13 +107,13 @@ export async function requestGuestChange(
   if ("status" in checked) return checked;
   try {
     const invitation = await loadGuestInvitation({ token }, locale);
-    if (!invitation) return previous;
+    if (!invitation) redirect(`/${locale}/g/${encodeURIComponent(token)}`);
     const result = await requestGuestChangeCore(
       invitation,
       checked.message,
       locale,
     );
-    if (!result) return previous;
+    if (!result) redirect(`/${locale}/g/${encodeURIComponent(token)}`);
     if (result.cancellationRequested)
       redirect(`/${locale}/g/${token}?cancel=review#cancel-request`);
     redirect(
@@ -132,10 +132,8 @@ export async function reconfirmGuest(formData: FormData): Promise<void> {
   const locale = formData.get("locale") === "es" ? "es" : "en";
   try {
     const invitation = await loadGuestInvitation({ token }, locale);
-    if (!invitation) return;
-    const applied = await reconfirmGuestCore(invitation);
-    if (!applied) return;
-    redirect(`/${locale}/g/${token}`);
+    if (invitation) await reconfirmGuestCore(invitation);
+    redirect(`/${locale}/g/${encodeURIComponent(token)}`);
   } catch (error) {
     if (isRedirectError(error)) throw error;
     throw reportedActionError("guest_reconfirm_failed", error);

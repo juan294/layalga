@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import type { AppLocale } from "@/i18n/routing";
 import { getDatabaseConnection } from "@/core/db/client";
 
-import { getAuthUser } from "./current-user";
+import { getAuthUser, lookUpAuthUser } from "./current-user";
 import { claimHostIdentity } from "./host-identity";
 
 export interface HostRecord {
@@ -32,7 +32,15 @@ export async function getCurrentHost(): Promise<HostRecord | null> {
 }
 
 export async function requireHost(locale: AppLocale = "en"): Promise<HostRecord> {
-  const host = await getCurrentHost();
+  const session = await lookUpAuthUser();
+  // Redirecting on a temporary Auth outage would discard the host's draft.
+  if (session.status === "unavailable") {
+    throw new Error("Host authentication unavailable");
+  }
+  const host =
+    session.status === "signed_in"
+      ? await findHostByAuthUserId(session.user.id)
+      : null;
   if (!host) redirect(`/${locale}/sign-in`);
   return host;
 }

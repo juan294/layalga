@@ -56,7 +56,11 @@ describe("guest email actions", () => {
   });
   it("requires explicit consent and does not enroll on a blank form", async () => {
     await expect(
-      saveGuestEmail({ kind: "session" }, "en", new FormData()),
+      saveGuestEmail(
+        { kind: "session", invitationId: "invitation" },
+        "en",
+        new FormData(),
+      ),
     ).rejects.toThrow("email=invalid");
     expect(mocks.register).not.toHaveBeenCalled();
   });
@@ -118,7 +122,11 @@ describe("guest email actions", () => {
     const form = new FormData();
     form.set("operation", "disable");
     await expect(
-      saveGuestEmail({ kind: "session" }, "en", form),
+      saveGuestEmail(
+        { kind: "session", invitationId: "invitation" },
+        "en",
+        form,
+      ),
     ).rejects.toThrow("redirect:/en/guest/email-status");
     expect(mocks.disable).toHaveBeenCalledWith(
       "db",
@@ -136,7 +144,11 @@ describe("guest email actions", () => {
     form.set("email", "new@example.com");
     form.set("consent", "on");
     await expect(
-      saveGuestEmail({ kind: "session" }, "en", form),
+      saveGuestEmail(
+        { kind: "session", invitationId: "invitation" },
+        "en",
+        form,
+      ),
     ).rejects.toThrow("redirect:/en/guest/email-status?state=unverified");
     expect(mocks.deleteCookie).toHaveBeenCalledWith("email-cookie");
   });

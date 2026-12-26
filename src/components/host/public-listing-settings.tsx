@@ -1,6 +1,9 @@
 "use client";
 
-import { useActionState } from "react";
+import {
+  ActionRecovery,
+  useRecoverableAction,
+} from "@/components/recoverable-action";
 import { useTranslations } from "next-intl";
 import { updatePublicListingAction } from "@/app/[locale]/(host)/public-listing-action";
 import type { AppLocale } from "@/i18n/routing";
@@ -20,19 +23,22 @@ export function PublicListingSettings({
   listing: { displayName: string; published: boolean } | null;
 }) {
   const t = useTranslations("HostPublicListing");
-  const [state, action, pending] = useActionState(
+  const { state, formProps, pending, uncertain } = useRecoverableAction(
     updatePublicListingAction,
     "idle",
   );
+  const check = uncertain || state === "failed";
   return (
     <section style={panelStyle}>
       <h2 style={headingStyle}>{t("title")}</h2>
-      <p style={{ color: graphite }}>
-        {listing?.published
-          ? t("published", { name: listing.displayName })
-          : t("unlisted")}
-      </p>
-      <form action={action} style={{ display: "grid", gap: "0.75rem" }}>
+      {!check && !pending ? (
+        <p style={{ color: graphite }}>
+          {listing?.published
+            ? t("published", { name: listing.displayName })
+            : t("unlisted")}
+        </p>
+      ) : null}
+      <form {...formProps} style={{ display: "grid", gap: "0.75rem" }}>
         <input type="hidden" name="locale" value={locale} />
         {listing?.published ? (
           <button
@@ -50,6 +56,7 @@ export function PublicListingSettings({
             <input
               id="public-listing-name"
               name="displayName"
+              readOnly={pending}
               defaultValue={listing?.displayName ?? ""}
               minLength={2}
               maxLength={80}
@@ -67,7 +74,12 @@ export function PublicListingSettings({
             </button>
           </>
         )}
-        {state !== "idle" && <p role="status">{t(state)}</p>}
+        {!pending &&
+          !uncertain &&
+          (state === "saved" || state === "invalid") && (
+            <p role="status">{t(state)}</p>
+          )}
+        <ActionRecovery pending={pending} uncertain={check} target="settings" />
       </form>
     </section>
   );

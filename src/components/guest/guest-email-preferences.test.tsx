@@ -107,7 +107,7 @@ describe("guest email preferences", () => {
     const html = renderToStaticMarkup(
       await GuestEmailPreferences({
         locale: "en",
-        context: { kind: "session" },
+        context: { kind: "session", invitationId: "invitation" },
       }),
     );
     expect(html).toContain('role="alert">deliveryFailed');

@@ -1,4 +1,5 @@
 import { clickAndWaitForPost } from "./helpers/async-actions";
+import { checkGuestPost } from "./helpers/guest-recovery";
 import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 import en from "../../messages/en.json" with { type: "json" };
@@ -20,37 +21,47 @@ test.use({
   },
 });
 
+async function returnLink(
+  household: OpenHousehold,
+  guest: OpenHousehold["parties"][number],
+) {
+  const { db, homeId } = household;
+  await registerGuestContact(
+    db,
+    {
+      ...guest,
+      homeId,
+      locale: "en",
+      email: "guest@example.test",
+      consent: true,
+      verifiedGoogle: true,
+    },
+    new SystemClock(),
+  );
+  const [contact] = await db<
+    { id: string }[]
+  >`select id from guest_contacts where invitation_id=${guest.invitationId}`;
+  const row = await loadLiveGuestContact(db, contact!.id, new Date());
+  const capability = mintGuestCapability(row!, "return", new Date());
+  return `/en/guest/return?capability=${encodeURIComponent(capability)}`;
+}
+
 test.describe("invited guest", () => {
   test.use({
-    householdOptions: { parties: [{ familyName: "Email Guest Family" }] },
+    householdOptions: {
+      parties: [
+        { familyName: "Email Guest Family" },
+        { familyName: "New Guest Family" },
+      ],
+    },
   });
   test("repeat session searches carry no old rooms or invitation token", async ({
     household,
     page,
     context,
   }) => {
-    const { db, homeId } = household;
     const guest = household.parties[0]!;
-    await registerGuestContact(
-      db,
-      {
-        ...guest,
-        homeId,
-        locale: "en",
-        email: "guest@example.test",
-        consent: true,
-        verifiedGoogle: true,
-      },
-      new SystemClock(),
-    );
-    const [contact] = await db<
-      { id: string }[]
-    >`select id from guest_contacts where invitation_id=${guest.invitationId}`;
-    const row = await loadLiveGuestContact(db, contact!.id, new Date());
-    const capability = mintGuestCapability(row!, "return", new Date());
-    await page.goto(
-      `/en/guest/return?capability=${encodeURIComponent(capability)}`,
-    );
+    await page.goto(await returnLink(household, guest));
     await expect(page.locator("[data-webmcp-guest-search]")).toHaveAttribute(
       "data-hydrated",
       "true",
@@ -69,12 +80,52 @@ test.describe("invited guest", () => {
       await expect(page.getByTestId("guest-option").first()).toBeVisible();
     }
     expect(posted).toEqual([false, false]);
+    await page.locator("[name=notes]").fill("Private arrival notes");
+    await page.locator("[name=arrivalTime]").fill("19:30");
     await context.clearCookies();
     await clickAndWaitForPost(page, "find-options");
     await expect(
       page.getByRole("alert").filter({ hasText: en.Guest.invalidLinkBody }),
     ).toBeVisible();
     await expect(page.getByTestId("guest-option")).toHaveCount(0);
+    await expect(
+      page.locator(
+        "[name=notes], [name=arrivalTime], [data-webmcp-guest-search]",
+      ),
+    ).toHaveCount(0);
+  });
+  test("a return link opened in another tab cannot receive the earlier guest's draft", async ({
+    household,
+    page,
+    context,
+  }) => {
+    await page.goto(await returnLink(household, household.parties[0]!));
+    const search = page.locator("[data-webmcp-guest-search]");
+    await expect(search).toHaveAttribute("data-hydrated", "true");
+    await clickAndWaitForPost(page, "find-options");
+    const notes = page.locator("[name=notes]");
+    await notes.fill("Old private notes");
+    const other = await context.newPage();
+    try {
+      await other.goto(await returnLink(household, household.parties[1]!));
+      await expect(other.getByTestId("guest-status")).toContainText(
+        "New Guest Family",
+      );
+      await clickAndWaitForPost(page, "guest-submit");
+      await expect(
+        page.getByRole("alert").filter({ hasText: en.Guest.invalidLinkBody }),
+      ).toBeVisible();
+      await expect(notes).toHaveCount(0);
+      expect(
+        await household.db`select id from public.runs where home_id=${household.homeId}`,
+      ).toHaveLength(0);
+      await page.reload();
+      await expect(search).toHaveAttribute("data-hydrated", "true");
+      await clickAndWaitForPost(page, "find-options");
+      await expect(notes).toHaveValue("");
+    } finally {
+      await other.close();
+    }
   });
 });
 
@@ -218,6 +269,123 @@ test("email verification GET is read-only; explicit POST returns to the real vis
     "data-valid",
     "false",
   );
+});
+
+test("checks email preferences after an interrupted save without repeating a registration", async ({
+  household,
+  page,
+}) => {
+  const guest = await enrolledGuest(household);
+  await verifyGuestContact(guest.db, guest.verification);
+  const contact = () =>
+    guest.db`select consent,rate_count,email from public.guest_contacts where invitation_id=${guest.invitationId}`;
+  const path = `/en/g/${guest.originalToken}`;
+  await page.goto(path);
+  await page.getByTestId("guest-email-preferences").locator("summary").click();
+  await expect(page.getByTestId("guest-email-disable")).toHaveAttribute(
+    "data-hydrated",
+    "true",
+  );
+  await checkGuestPost(page, "guest-email-disable", {
+    async afterCommit() {
+      expect(await contact()).toMatchObject([
+        { consent: false, rate_count: 1 },
+      ]);
+    },
+    async verify(fresh, committed) {
+      const panel = fresh.getByTestId("guest-email-preferences");
+      await panel.locator("summary").click();
+      await expect(panel.getByTestId("guest-email-disable")).toHaveCount(
+        committed ? 0 : 1,
+      );
+      if (committed)
+        await expect(panel.getByText(en.GuestEmail.disabled)).toBeVisible();
+      expect(await contact()).toMatchObject([
+        { consent: !committed, rate_count: 1 },
+      ]);
+    },
+  });
+  // The registration form is only offered on email-enabled builds. No dispatcher is needed.
+  if (process.env.EMAIL !== "ses") return;
+  await page.goto(path);
+  const preferences = page.getByTestId("guest-email-preferences");
+  await preferences.locator("summary").click();
+  await expect(page.getByTestId("guest-email-enable")).toHaveAttribute(
+    "data-hydrated",
+    "true",
+  );
+  const address = preferences.locator("input[name=email]");
+  const consent = preferences.locator("input[name=consent]");
+  const email = "changed@example.test";
+  await address.fill(email);
+  await consent.check();
+  await checkGuestPost(page, "guest-email-enable", {
+    async beforeRetry() {
+      await page.goto(path);
+      await preferences.locator("summary").click();
+      await address.fill(email);
+      await consent.check();
+    },
+    async afterCommit() {
+      expect(await contact()).toEqual([
+        { consent: true, rate_count: 2, email },
+      ]);
+    },
+    async verify(fresh, committed) {
+      const panel = fresh.getByTestId("guest-email-preferences");
+      if (!committed) await panel.locator("summary").click();
+      await expect(
+        panel.getByText(
+          committed ? en.GuestEmail.unverified : en.GuestEmail.disabled,
+        ),
+      ).toBeVisible();
+      expect(await contact()).toMatchObject([
+        { consent: committed, rate_count: committed ? 2 : 1 },
+      ]);
+      await expect(address).toHaveValue(email);
+      await expect(consent).toBeChecked();
+      await expect(page.getByTestId("guest-email-enable")).toBeDisabled();
+    },
+  });
+});
+
+test("a lost session opt-out reply explains how to check after the session is revoked", async ({
+  household,
+  page,
+}) => {
+  const guest = await enrolledGuest(household);
+  const verified = await verifyGuestContact(guest.db, guest.verification);
+  await page.goto(
+    `/en/guest/return?capability=${encodeURIComponent(verified!.capability)}`,
+  );
+  await page.getByTestId("guest-email-preferences").locator("summary").click();
+  await expect(page.getByTestId("guest-email-disable")).toHaveAttribute(
+    "data-hydrated",
+    "true",
+  );
+  await checkGuestPost(page, "guest-email-disable", {
+    async afterCommit() {
+      expect(
+        await guest.db`select consent from guest_contacts where invitation_id=${guest.invitationId}`,
+      ).toEqual([{ consent: false }]);
+    },
+    async verify(fresh, committed) {
+      if (!committed) {
+        await expect(fresh.getByTestId("guest-email-disable")).toHaveCount(1);
+        return;
+      }
+      await expect(fresh).toHaveURL(/\/en\/sign-in/);
+      const guidance = page
+        .getByRole("alert")
+        .filter({ hasText: en.Connection.unknown });
+      await expect(guidance).toContainText("original invitation");
+      await expect(guidance).toContainText("My visits");
+      await fresh.goto(`/en/g/${guest.originalToken}`);
+      const panel = fresh.getByTestId("guest-email-preferences");
+      await panel.locator("summary").click();
+      await expect(panel.getByText(en.GuestEmail.disabled)).toBeVisible();
+    },
+  });
 });
 
 test("reminder return keeps original bearer access and explicit opt-out revokes the email session", async ({

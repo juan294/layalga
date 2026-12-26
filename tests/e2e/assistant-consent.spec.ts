@@ -169,6 +169,19 @@ test("a guest approves Claude, sees it listed and disconnects it", async ({
   await expect(result).toBeFocused();
   await expect(main).toContainText(t.list.empty);
   await expect(page.getByTestId("assistant-disconnect")).toHaveCount(0);
+  let writes = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST") writes++;
+  });
+  await context.setOffline(true);
+  await expect(page.getByTestId("connection-notice")).toContainText(
+    "Connection lost",
+  );
+  await context.setOffline(false);
+  await page.reload();
+  await expect(main).toContainText(t.list.empty);
+  await expect(page.getByTestId("assistant-disconnect")).toHaveCount(0);
+  expect(writes).toBe(0);
   expect((await refreshClient(client, token.body.refresh_token)).status).toBe(
     400,
   );

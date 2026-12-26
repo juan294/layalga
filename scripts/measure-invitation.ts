@@ -6,6 +6,7 @@ import {
   expect,
   webkit,
   type Browser,
+  type Page,
 } from "@playwright/test";
 import { isLoopbackDatabase } from "../src/core/db/connection-target";
 import { FIXTURE_ROOMS } from "../src/test-support/fixture-household";
@@ -21,6 +22,29 @@ const from = process.env.MEASURE_FROM ?? "2027-02-01";
 const date = (days: number) =>
   new Date(Date.parse(from) + days * 86400000).toISOString().slice(0, 10);
 const baseline = process.argv.includes("--baseline");
+const controlled = process.argv.includes("--controlled");
+const server = "http://127.0.0.1:3178";
+
+async function prepare(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  if (controlled) {
+    await page.goto(server + "/en/sign-in");
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            async () =>
+              (await navigator.serviceWorker.getRegistration("/"))?.active
+                ?.state,
+          ),
+        { timeout: 12000 },
+      )
+      .toBe("activated");
+    await cdp.send("Network.clearBrowserCache");
+  }
+  await cdp.send("Network.emulateNetworkConditions", profile);
+}
+
 const profile = {
   offline: false,
   latency: 200,
@@ -36,7 +60,7 @@ async function trial(
   slow = false,
 ) {
   const mobile = browser.browserType().name() === "webkit";
-  const origin = mobile ? "https://127.0.0.1:3179" : "http://127.0.0.1:3178";
+  const origin = mobile ? "https://127.0.0.1:3179" : server;
   const rooms =
     kind === "two"
       ? FIXTURE_ROOMS.slice(0, 2)
@@ -83,15 +107,13 @@ async function trial(
         ]);
       }
       const page = await context.newPage();
-      if (slow)
-        await (
-          await context.newCDPSession(page)
-        ).send("Network.emulateNetworkConditions", profile);
-      await page.goto(
+      if (slow) await prepare(page);
+      const navigation = await page.goto(
         origin +
           (mobile ? "/es" : "/en") +
           (session ? "/guest" : "/g/" + guest.token),
       );
+      if (slow && controlled) assert(navigation?.fromServiceWorker());
       const form = page.locator(
         'form[data-webmcp-guest-search][data-hydrated="true"]',
       );
@@ -165,9 +187,7 @@ async function measureLoad(browser: Browser) {
       const context = await browser.newContext();
       try {
         const page = await context.newPage();
-        await (
-          await context.newCDPSession(page)
-        ).send("Network.emulateNetworkConditions", profile);
+        await prepare(page);
         await page.addInitScript(() => {
           const sample = { ready: 0, lcp: 0 };
           Object.assign(window, { sample });
@@ -192,11 +212,10 @@ async function measureLoad(browser: Browser) {
           });
         });
         for (const reload of [false, true]) {
-          if (reload) await page.reload();
-          else
-            await page.goto(
-              "http://127.0.0.1:3178/en/g/" + h.parties[0]!.token,
-            );
+          const navigation = reload
+            ? await page.reload()
+            : await page.goto(server + "/en/g/" + h.parties[0]!.token);
+          if (controlled) assert(navigation?.fromServiceWorker());
           await page
             .locator('[data-webmcp-guest-search][data-hydrated="true"]')
             .waitFor();
@@ -213,12 +232,39 @@ async function measureLoad(browser: Browser) {
                 window as Window &
                   typeof globalThis & { sample: { ready: number; lcp: number } }
               ).sample,
+              ...(navigator.serviceWorker.controller
+                ? {
+                    documentBytes: transfers[0]?.transferSize,
+                    documentBody: transfers[0]?.encodedBodySize,
+                  }
+                : {}),
               bytes: transfers.reduce((sum, e) => sum + e.transferSize, 0),
               pictures: transfers
                 .filter((e) => e.name.includes("/landing/house-"))
                 .map((e) => [new URL(e.name).pathname, e.encodedBodySize]),
             };
           });
+          // A worker response appears in the page's timing as a decoded body.
+          // Compare the actual worker fetch with the direct navigation.
+          if (controlled && sample.documentBytes) {
+            const worker = context
+              .serviceWorkers()
+              .find((w) => w.url() === server + "/connection.js");
+            assert(worker);
+            const network = await worker.evaluate(
+              () =>
+                (
+                  performance.getEntriesByType(
+                    "resource",
+                  ) as PerformanceResourceTiming[]
+                )
+                  .filter((r) => new URL(r.name).pathname.startsWith("/en/g/"))
+                  .at(-1)?.transferSize,
+            );
+            assert(network);
+            sample.bytes += network - sample.documentBytes;
+            sample.documentBytes = network;
+          }
           console.log(JSON.stringify({ reload, ...sample }));
           assert(sample.ready && sample.lcp);
           if (!reload) {

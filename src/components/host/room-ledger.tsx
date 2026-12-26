@@ -156,6 +156,7 @@ export function RoomLedger({
                 <RoomActionForm
                   labels={labels.feedback}
                   action={cancelPrivateBlockAction}
+                  stayStart={block.start}
                 >
                   <input name="locale" type="hidden" value={locale} />
                   <input name="blockId" type="hidden" value={block.id} />
@@ -218,6 +219,7 @@ export function RoomLedger({
                 <RoomActionForm
                   labels={labels.feedback}
                   action={removeRoomOverrideAction}
+                  stayStart={control.start}
                 >
                   <input name="locale" type="hidden" value={locale} />
                   <input name="overrideId" type="hidden" value={control.id} />
@@ -272,6 +274,7 @@ export function RoomLedger({
                   <RoomActionForm
                     labels={labels.feedback}
                     action={applyRoomProposalAction}
+                    stayStart={proposal.start}
                   >
                     <input name="locale" type="hidden" value={locale} />
                     <input
@@ -284,6 +287,7 @@ export function RoomLedger({
                   <RoomActionForm
                     labels={labels.feedback}
                     action={dismissRoomProposalAction}
+                    stayStart={proposal.start}
                   >
                     <input name="locale" type="hidden" value={locale} />
                     <input

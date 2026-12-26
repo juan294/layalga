@@ -13,7 +13,7 @@ const sql = postgres(url, { prepare: false });
 describe("loadHostMemoryPanel", () => {
   afterAll(() => sql.end());
 
-  it("lists every party of the home with an invitation, reading each party's own namespace", async () => {
+  it("discards a failed second page for one party while keeping sorted records and empty parties", async () => {
     const [home] = await sql<{ id: string }[]>`
       insert into public.homes (name, timezone) values ('Memory panel test', 'Europe/Madrid')
       returning id
@@ -31,6 +31,10 @@ describe("loadHostMemoryPanel", () => {
       insert into public.parties (home_id, family_name, locale, link_token)
       values (${homeId}, 'The Parkers', 'en', ${crypto.randomUUID()}) returning id
     `;
+    const [unavailable] = await sql<{ id: string }[]>`
+      insert into public.parties (home_id, family_name, locale, link_token)
+      values (${homeId}, 'Smiths', 'en', ${crypto.randomUUID()}) returning id
+    `;
     const [noInvitation] = await sql<{ id: string }[]>`
       insert into public.parties (home_id, family_name, locale, link_token)
       values (${homeId}, 'No invitation yet', 'en', ${crypto.randomUUID()}) returning id
@@ -39,6 +43,7 @@ describe("loadHostMemoryPanel", () => {
       insert into public.invitations (home_id, host_id, party_id, raw_message)
       values
         (${homeId}, ${host!.id}, ${vega!.id}, 'Vega raw message'),
+        (${homeId}, ${host!.id}, ${unavailable!.id}, 'Smith raw message'),
         (${homeId}, ${host!.id}, ${otero!.id}, 'Parker raw message')
     `;
 
@@ -59,12 +64,37 @@ describe("loadHostMemoryPanel", () => {
             createdAt: new Date("2026-09-01T10:00:00Z"),
           },
         ],
+        nextToken: "later",
       },
       [`/parties/home-${homeId}/party-${otero!.id}`]: { items: [] },
     };
     const fakeClient: MemoryClient = {
       createEvent: async () => undefined,
-      listMemoryRecords: async ({ namespacePath }) => {
+      listMemoryRecords: async ({ namespacePath, nextToken }) => {
+        if (namespacePath.endsWith(unavailable!.id)) {
+          if (nextToken === "second") throw new Error("provider interrupted");
+          return {
+            items: [
+              {
+                memoryRecordId: "partial",
+                text: "incomplete",
+                createdAt: new Date(),
+              },
+            ],
+            nextToken: "second",
+          };
+        }
+        if (nextToken === "later") {
+          return {
+            items: [
+              {
+                memoryRecordId: "rec-2",
+                text: "early arrival",
+                createdAt: new Date("2026-09-10T10:00:00Z"),
+              },
+            ],
+          };
+        }
         requestedNamespaces.push(namespacePath);
         return recordsByNamespace[namespacePath] ?? { items: [] };
       },
@@ -85,13 +115,25 @@ describe("loadHostMemoryPanel", () => {
 
       expect(result.map((party) => party.partyName)).toEqual([
         "Familia Vega",
+        "Smiths",
         "The Parkers",
       ]);
       expect(result.some((party) => party.partyId === noInvitation!.id)).toBe(
         false,
       );
+      expect(
+        result.find((party) => party.partyId === unavailable!.id)?.records,
+      ).toBeNull();
+      expect(
+        result.find((party) => party.partyId === otero!.id)?.records,
+      ).toEqual([]);
       const vegaResult = result.find((party) => party.partyId === vega!.id);
       expect(vegaResult?.records).toEqual([
+        {
+          id: "rec-2",
+          text: "early arrival",
+          createdAt: new Date("2026-09-10T10:00:00Z"),
+        },
         {
           id: "rec-1",
           text: "prefers the ground floor room",

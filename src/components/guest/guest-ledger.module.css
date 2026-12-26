@@ -117,6 +117,7 @@
 }
 
 .ruledForm > .primaryButton {
+  display: block;
   margin-top: 1.25rem;
 }
 

@@ -199,15 +199,17 @@ export async function decideAction(
   );
 }
 
+export type HostSettingState = "idle" | "saved" | "check";
+
 export async function updateEmailPingsAction(
+  _previous: HostSettingState,
   formData: FormData,
-): Promise<void> {
+): Promise<HostSettingState> {
   const locale = localeValue(formData);
   const host = await requireHost(locale);
   const emailPings = formData.get("emailPings") === "true";
-  const sql = sqlClient(getDatabaseConnection().db);
-
   try {
+    const sql = sqlClient(getDatabaseConnection().db);
     // host.id comes from the authenticated session, never from form input,
     // so this always writes the caller's own row.
     await sql`
@@ -217,21 +219,24 @@ export async function updateEmailPingsAction(
       set email_pings = excluded.email_pings, updated_at = now()
     `;
     revalidatePath(`/${locale}/settings`);
+    return "saved";
   } catch (error) {
     reportActionError("email_settings_update_failed", error);
+    return "check";
   }
 }
 
 export async function forgetPartyMemoryAction(
+  _previous: HostSettingState,
   formData: FormData,
-): Promise<void> {
+): Promise<HostSettingState> {
   const locale = localeValue(formData);
   const host = await requireHost(locale);
   const parsedPartyId = z.uuid().safeParse(formData.get("partyId"));
-  if (!parsedPartyId.success) return;
+  if (!parsedPartyId.success) return "check";
   const config = parseServerEnvironment();
   if (config.memory !== "agentcore" || !config.memoryId || !config.awsRegion) {
-    return;
+    return "check";
   }
 
   try {
@@ -244,7 +249,7 @@ export async function forgetPartyMemoryAction(
       select id from public.parties
       where id = ${parsedPartyId.data} and home_id = ${host.homeId}
     `;
-    if (!party) return;
+    if (!party) return "check";
 
     await forgetPartyMemory(
       connection.db,
@@ -254,8 +259,10 @@ export async function forgetPartyMemoryAction(
       config.awsRegion,
     );
     revalidatePath(`/${locale}/guests`);
+    return "saved";
   } catch (error) {
     reportActionError("memory_forget_failed", error);
+    return "check";
   }
 }
 

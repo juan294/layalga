@@ -152,7 +152,9 @@ describe("updateEmailPingsAction", () => {
   });
 
   it("writes the authenticated host's own row, never a caller-supplied one", async () => {
-    await updateEmailPingsAction(pingsForm(false));
+    expect(await updateEmailPingsAction("idle", pingsForm(false))).toBe(
+      "saved",
+    );
 
     expect(mocks.requireHost).toHaveBeenCalledWith("en");
     expect(mocks.sql).toHaveBeenCalledTimes(1);
@@ -167,12 +169,12 @@ describe("updateEmailPingsAction", () => {
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/en/settings");
   });
 
-  it("reports and swallows a database failure instead of throwing", async () => {
+  it("reports database failures and directs the host to check the stored setting", async () => {
     mocks.sql.mockRejectedValueOnce(new Error("db down"));
 
-    await expect(
-      updateEmailPingsAction(pingsForm(true)),
-    ).resolves.toBeUndefined();
+    await expect(updateEmailPingsAction("idle", pingsForm(true))).resolves.toBe(
+      "check",
+    );
     expect(mocks.reportActionError).toHaveBeenCalledWith(
       "email_settings_update_failed",
       expect.any(Error),
@@ -209,7 +211,9 @@ describe("forgetPartyMemoryAction", () => {
       deletedEvents: 1,
     });
 
-    await forgetPartyMemoryAction(forgetForm(partyId));
+    expect(await forgetPartyMemoryAction("idle", forgetForm(partyId))).toBe(
+      "saved",
+    );
 
     expect(mocks.requireHost).toHaveBeenCalledWith("en");
     const [strings, ...values] = mocks.sql.mock.calls[0] as [
@@ -232,7 +236,9 @@ describe("forgetPartyMemoryAction", () => {
   it("does nothing when the party does not belong to the caller's home", async () => {
     mocks.sql.mockResolvedValue([]);
 
-    await forgetPartyMemoryAction(forgetForm(otherPartyId));
+    expect(
+      await forgetPartyMemoryAction("idle", forgetForm(otherPartyId)),
+    ).toBe("check");
 
     expect(mocks.forgetPartyMemory).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
@@ -241,26 +247,40 @@ describe("forgetPartyMemoryAction", () => {
   it("does nothing when MEMORY is not agentcore", async () => {
     mocks.parseServerEnvironment.mockReturnValue({ memory: "none" });
 
-    await forgetPartyMemoryAction(forgetForm(partyId));
+    expect(await forgetPartyMemoryAction("idle", forgetForm(partyId))).toBe(
+      "check",
+    );
 
     expect(mocks.sql).not.toHaveBeenCalled();
     expect(mocks.forgetPartyMemory).not.toHaveBeenCalled();
   });
 
   it("rejects a malformed partyId without querying the database", async () => {
-    await forgetPartyMemoryAction(forgetForm("not-a-uuid"));
+    expect(
+      await forgetPartyMemoryAction("idle", forgetForm("not-a-uuid")),
+    ).toBe("check");
 
     expect(mocks.sql).not.toHaveBeenCalled();
     expect(mocks.forgetPartyMemory).not.toHaveBeenCalled();
   });
 
-  it("reports and swallows a forget failure instead of throwing", async () => {
+  it("does not mistake an authentication redirect for interrupted deletion", async () => {
+    const signIn = new Error("sign in");
+    mocks.requireHost.mockRejectedValueOnce(signIn);
+    await expect(
+      forgetPartyMemoryAction("idle", forgetForm(partyId)),
+    ).rejects.toBe(signIn);
+    expect(mocks.forgetPartyMemory).not.toHaveBeenCalled();
+    expect(mocks.reportActionError).not.toHaveBeenCalled();
+  });
+
+  it("reports interrupted erasure and directs the host to check what remains", async () => {
     mocks.sql.mockResolvedValue([{ id: partyId }]);
     mocks.forgetPartyMemory.mockRejectedValue(new Error("aws down"));
 
     await expect(
-      forgetPartyMemoryAction(forgetForm(partyId)),
-    ).resolves.toBeUndefined();
+      forgetPartyMemoryAction("idle", forgetForm(partyId)),
+    ).resolves.toBe("check");
     expect(mocks.reportActionError).toHaveBeenCalledWith(
       "memory_forget_failed",
       expect.any(Error),

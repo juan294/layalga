@@ -12,6 +12,7 @@ import {
   VEGA_CAPTURE_MESSAGE,
 } from "../../src/test-support/fixture-household";
 import { test, type OpenHousehold } from "./helpers/household";
+import { checkHostRecovery } from "./helpers/host-recovery";
 import en from "../../messages/en.json" with { type: "json" };
 
 test.setTimeout(90_000);
@@ -760,5 +761,132 @@ test.describe("an empty household", () => {
       where home_id = ${household.homeId}
     `;
     expect(rooms?.count).toBe(1);
+  });
+});
+
+test("checks stored household rules without losing edits or repeating the save", async ({
+  household,
+  page,
+}) => {
+  await page.goto("/en/settings");
+  const form = page.getByTestId("household-policy-form");
+  const pets = form.locator("[name=petsTogetherAllowed]");
+  const limit = form.locator("[name=maxFamiliesWithChildren]");
+  await pets.check();
+  await limit.fill("4");
+  await checkHostRecovery(page, form, {
+    async draft() {
+      await expect(limit).toHaveValue("4");
+      await expect(pets).toBeChecked();
+      await expect(form.locator("[name=expectedVersion]")).toHaveValue("1");
+    },
+    async stored(saved) {
+      const [row] = await household.db`
+        select max_families_with_children, pets_together_allowed, policy_version
+        from public.homes where id = ${household.homeId}
+      `;
+      expect(row).toEqual({
+        max_families_with_children: saved ? 4 : 1,
+        pets_together_allowed: saved,
+        policy_version: saved ? 2 : 1,
+      });
+    },
+    async fresh(view, saved) {
+      await expect(view.locator("[name=maxFamiliesWithChildren]")).toHaveValue(
+        saved ? "4" : "1",
+      );
+      await expect(view.locator("[name=petsTogetherAllowed]")).toBeChecked({
+        checked: saved,
+      });
+    },
+  });
+});
+
+for (const publish of [true, false]) {
+  test(`checks the listing after a lost ${publish ? "publish" : "unpublish"} response`, async ({
+    household,
+    page,
+  }) => {
+    const { db, homeId } = household;
+    const name = "Casa La Sierra";
+    if (!publish) {
+      await db`insert into public.household_public_listings(home_id, display_name, search_name, published)
+        values (${homeId}, ${name}, ${name.toLowerCase()}, true)`;
+    }
+    await page.goto("/en/settings");
+    const form = page
+      .locator("form")
+      .filter({ has: page.locator("button[name=mode]") });
+    if (publish) await form.locator("[name=displayName]").fill(name);
+    await checkHostRecovery(page, form, {
+      async pending() {
+        if (publish)
+          await expect(form.locator("[name=displayName]")).not.toBeEditable();
+      },
+      async draft() {
+        if (publish)
+          await expect(form.locator("[name=displayName]")).toHaveValue(name);
+        await expect(form.locator("button[name=mode]")).toHaveAttribute(
+          "value",
+          publish ? "publish" : "unpublish",
+        );
+      },
+      async stored(saved) {
+        const rows =
+          await db`select published, display_name from public.household_public_listings where home_id = ${homeId}`;
+        expect(rows).toEqual(
+          publish && !saved
+            ? []
+            : [{ published: publish === saved, display_name: name }],
+        );
+      },
+      async fresh(view, saved) {
+        const published = publish === saved;
+        await expect(
+          view.getByRole("button", {
+            name: published
+              ? en.HostPublicListing.unpublish
+              : en.HostPublicListing.publish,
+            exact: true,
+          }),
+        ).toBeVisible();
+        if (published)
+          await expect(view.getByText(name, { exact: false })).toBeVisible();
+      },
+    });
+  });
+}
+
+test("rereads the signed-in host's email preference after a dropped reply", async ({
+  household,
+  page,
+}) => {
+  const { db, homeId, hostIds } = household;
+  await db`insert into public.host_identity_claims(normalized_email, host_id, home_id)
+    values (${hostAccount.email}, ${hostIds[0]!}, ${homeId})`;
+  await page.goto("/en/settings");
+  const form = page
+    .locator("form")
+    .filter({ has: page.locator("[name=emailPings]") });
+  await expect(form).toContainText(en.Host.emailPings.statusOn);
+  await checkHostRecovery(page, form, {
+    async draft() {
+      await expect(form.locator("[name=emailPings]")).toHaveValue("false");
+      await expect(form).not.toContainText(en.Host.emailPings.statusOn);
+    },
+    async stored(saved) {
+      const rows =
+        await db`select host_id, email_pings from public.host_notification_settings where home_id = ${homeId}`;
+      expect(rows).toEqual(
+        saved ? [{ host_id: hostIds[0], email_pings: false }] : [],
+      );
+    },
+    async fresh(view, saved) {
+      await expect(
+        view.getByText(
+          saved ? en.Host.emailPings.statusOff : en.Host.emailPings.statusOn,
+        ),
+      ).toBeVisible();
+    },
   });
 });

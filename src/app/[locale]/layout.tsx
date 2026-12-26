@@ -8,6 +8,7 @@ import { getMessages, getTranslations } from "next-intl/server";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 
+import { ConnectionNotice } from "@/components/connection-notice";
 import { AccountChip } from "@/components/account-chip";
 import { SeasonSync } from "@/components/season-sync";
 import { ThemeSwitcher } from "@/components/theme-switcher";
@@ -136,6 +137,7 @@ export default async function LocaleLayout({
                 ) : null}
               </div>
             </header>
+            <ConnectionNotice message={booking("Connection.offline")} />
             {canFindStays && (
               <nav
                 aria-label={t("bookingNavigation")}
