@@ -41,6 +41,7 @@ import {
   labelStyle,
   panelStyle,
   sectionGridStyle,
+  teal,
 } from "@/components/host/host-styles";
 
 interface HostPageProps {
@@ -211,6 +212,20 @@ export default async function HostTodayPage({
         title={t("title")}
         welcomeLabel={t("welcome", { name: host.displayName })}
       />
+
+      {hubStatuses.emailDeliveryUnconfirmed && (
+        <p
+          role="status"
+          data-testid="host-email-warning"
+          style={{
+            borderInlineStart: `4px solid ${teal}`,
+            paddingInlineStart: "1rem",
+            lineHeight: 1.5,
+          }}
+        >
+          {t("emailPings.unconfirmed")}
+        </p>
+      )}
 
       <div style={sectionGridStyle}>
         <PendingStayRequests requests={stayRequests} locale={safeLocale} />

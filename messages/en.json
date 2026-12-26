@@ -324,6 +324,7 @@
       "eyebrow": "Notifications",
       "title": "Email pings",
       "description": "Emails go to {address} when a decision needs you or a reconfirmation escalates.",
+      "unconfirmed": "You may have missed an email alert. Review pending requests, decisions and current visits below.",
       "turnOff": "Turn off email pings",
       "turnOn": "Turn on email pings",
       "statusOn": "Email pings are on.",

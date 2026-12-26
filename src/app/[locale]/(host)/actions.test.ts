@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RequestLimitError } from "@/core/decisions/resume";
 
 const mocks = vi.hoisted(() => ({
-  sql: vi.fn(),
+  sql: Object.assign(vi.fn(), { begin: vi.fn() }),
+  tx: vi.fn(),
   enqueue: vi.fn(),
   revalidatePath: vi.fn(),
   reportActionError: vi.fn(),
@@ -143,34 +144,51 @@ describe("updateEmailPingsAction", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.requireHost.mockResolvedValue(host);
-    mocks.sql.mockResolvedValue([]);
-    mocks.parseServerEnvironment.mockReturnValue({
-      memory: "agentcore",
-      memoryId: "mem-test",
-      awsRegion: "us-east-1",
-    });
+    mocks.sql.begin.mockImplementation((run) => run(mocks.tx));
+    mocks.tx.mockResolvedValue([{ id: host.id }]);
   });
 
-  it("writes the authenticated host's own row, never a caller-supplied one", async () => {
-    expect(await updateEmailPingsAction("idle", pingsForm(false))).toBe(
-      "saved",
-    );
+  it.each([true, false])(
+    "locks the household and authenticated host before setting email pings to %s",
+    async (enabled) => {
+      const form = pingsForm(enabled);
+      form.set("hostId", otherHostId);
+      form.set("homeId", crypto.randomUUID());
+      expect(await updateEmailPingsAction("idle", form)).toBe("saved");
+      expect(mocks.requireHost).toHaveBeenCalledWith("en");
+      expect(mocks.sql.begin).toHaveBeenCalledOnce();
+      expect(mocks.sql).not.toHaveBeenCalled();
+      const statements = mocks.tx.mock.calls.map(([sql, ...args]) => [
+        sql.join("?"),
+        ...args,
+      ]);
+      expect(statements).toEqual([
+        [expect.stringContaining("pg_advisory_xact_lock"), host.homeId],
+        [
+          expect.stringMatching(/from public\.hosts\s+.*for no key update/is),
+          host.id,
+          host.homeId,
+        ],
+        [
+          expect.stringContaining("host_notification_settings"),
+          host.id,
+          host.homeId,
+          enabled,
+        ],
+      ]);
+      expect(mocks.revalidatePath).toHaveBeenCalledWith("/en/settings");
+    },
+  );
 
-    expect(mocks.requireHost).toHaveBeenCalledWith("en");
-    expect(mocks.sql).toHaveBeenCalledTimes(1);
-    const [strings, ...values] = mocks.sql.mock.calls[0] as [
-      TemplateStringsArray,
-      ...unknown[],
-    ];
-    expect(strings.join("?")).toContain("host_notification_settings");
-    expect(values).toContain(host.id);
-    expect(values).toContain(host.homeId);
-    expect(values).not.toContain(otherHostId);
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/en/settings");
+  it("refuses a stale host without writing any setting", async () => {
+    mocks.tx.mockResolvedValue([]);
+    expect(await updateEmailPingsAction("idle", pingsForm(false))).toBe("check");
+    expect(mocks.tx).toHaveBeenCalledTimes(2);
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("reports database failures and directs the host to check the stored setting", async () => {
-    mocks.sql.mockRejectedValueOnce(new Error("db down"));
+    mocks.sql.begin.mockRejectedValueOnce(new Error("db down"));
 
     await expect(updateEmailPingsAction("idle", pingsForm(true))).resolves.toBe(
       "check",

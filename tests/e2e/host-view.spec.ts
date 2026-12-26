@@ -14,6 +14,7 @@ import {
 import { test, type OpenHousehold } from "./helpers/household";
 import { checkHostRecovery } from "./helpers/host-recovery";
 import en from "../../messages/en.json" with { type: "json" };
+import es from "../../messages/es.json" with { type: "json" };
 
 test.setTimeout(90_000);
 
@@ -413,6 +414,113 @@ async function openSpecialRequest(page: Page, household: OpenHousehold) {
   await page.goto("/en");
   await expect(page.getByTestId("pending-decision")).toBeVisible();
 }
+
+async function missedHostAlert(
+  { db, homeId, hostIds }: OpenHousehold,
+  kind: "pending_decision" | "pending_stay_request" | "reconfirm_escalation",
+  source: string,
+  status: "unknown" | "exhausted",
+) {
+  await db`insert into public.host_email_pings(home_id,host_id,source_id,kind,to_address,subject,status,attempts)
+    values(${homeId},${hostIds[0]!},${source},${kind},'private-mailbox@example.test','Private alert subject',${status},${status === "unknown" ? 1 : 3})`;
+}
+
+test("an uncertain email leaves the host decision available until answered", async ({
+  household,
+  page,
+}) => {
+  await openSpecialRequest(page, household);
+  const [decision] = await household.db<
+    { id: string }[]
+  >`select id from public.pending_decisions where home_id=${household.homeId} and status='pending'`;
+  await missedHostAlert(household, "pending_decision", decision!.id, "unknown");
+  await page.reload();
+  const warning = page.getByTestId("host-email-warning");
+  await expect(warning).toHaveText(en.Host.emailPings.unconfirmed);
+  await expect(
+    page.getByTestId("pending-decision").locator("form"),
+  ).toHaveAttribute("data-hydrated", "true");
+  await clickAndWaitForPost(page, "decline-decision");
+  await expectRunStatus(page, "completed");
+  await page.goto("/en");
+  await expect(page.getByTestId("host-capture-form")).toBeVisible();
+  await expect(warning).toHaveCount(0);
+});
+
+test("an exhausted email leaves the host stay request available until answered", async ({
+  household,
+  page,
+  requester,
+}) => {
+  const { db, homeId, roomIds } = household;
+  const [listing] = await db<
+    { handle: string }[]
+  >`insert into public.household_public_listings(home_id,display_name,search_name,published)
+    values(${homeId},'Alert test','alert test',true) returning handle`;
+  const [request] = await db<
+    { id: string }[]
+  >`insert into public.stay_requests(home_id,listing_handle,display_name,requester_id,requester_email,
+    idempotency_key,payload_hash,stay,adults,children,pets,room_ids,room_terms,overflow_consent,notes,requests,locale)
+    values (${homeId},${listing!.handle},'Alert test',${requester.userId},${requester.email},${randomUUID()},
+    ${"a".repeat(64)},daterange(current_date+3,current_date+6,'[)'),2,0,0,array[${roomIds[0]!}::uuid],
+    '[{"ref":"guest-room","guestLabel":"Guest room","sleepingArrangement":"One double bed"}]'::jsonb,false,'','','en') returning id`;
+  await missedHostAlert(
+    household,
+    "pending_stay_request",
+    request!.id,
+    "exhausted",
+  );
+  await page.reload();
+  const warning = page.getByTestId("host-email-warning");
+  await expect(warning).toHaveText(en.Host.emailPings.unconfirmed);
+  const card = page.locator(`#stay-request-${request!.id}`);
+  await expect(card).toContainText(requester.email);
+  await card.getByRole("button", { name: en.HostStayRequests.decline }).click();
+  await expect(card).toContainText(en.HostStayRequests.declined);
+  await page.reload();
+  await expect(page.getByTestId("host-capture-form")).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+});
+
+test("an uncertain escalation email preserves the follow-up in both languages", async ({
+  household,
+  page,
+}) => {
+  const { db, homeId, hostIds, parties } = household;
+  const guest = parties[0]!;
+  const [notice] = await db<{ id: string }[]>`
+    with visit as (
+      insert into public.visits(home_id,party_id,invitation_id,stay,adults,status,confirmed_at,reconfirm_requested_at)
+      values(${homeId},${guest.partyId},${guest.invitationId},daterange(current_date+1,current_date+4,'[)'),2,'escalated',now()-interval '1 week',now()-interval '2 days')
+      returning id
+    )
+    insert into public.notifications(home_id,recipient_kind,recipient_id,visit_id,kind,body_en,body_es)
+    select ${homeId},'host',${hostIds[0]!},visit.id,'reconfirm_escalation','Follow up','Contacta' from visit returning id`;
+  await missedHostAlert(
+    household,
+    "reconfirm_escalation",
+    notice!.id,
+    "unknown",
+  );
+  const warning = page.getByTestId("host-email-warning");
+  const outcomes = page.getByTestId("host-outcomes");
+  for (const [locale, copy] of [
+    ["en", en],
+    ["es", es],
+  ] as const) {
+    await page.goto(`/${locale}`);
+    await expect(warning).toHaveText(copy.Host.emailPings.unconfirmed);
+    await expect(outcomes).toContainText(copy.HostOutcomes.next.escalated);
+    expect(await page.content()).not.toMatch(
+      /private-mailbox|Private alert subject/,
+    );
+  }
+  await db`update public.visits set status='reconfirmed' where home_id=${homeId}`;
+  await page.reload();
+  await expect(outcomes).toContainText(es.HostOutcomes.next.reconfirmed);
+  await expect(warning).toHaveCount(0);
+});
 
 test("a special request waits for a host and resumes after approval before hydration", async ({
   household,

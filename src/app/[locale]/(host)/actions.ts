@@ -27,6 +27,7 @@ import { RequestLimitError } from "@/core/decisions/resume";
 import { sqlClient } from "@/core/db/client";
 import { getDatabaseConnection } from "@/core/db/client";
 import { forgetPartyMemory } from "@/core/memory/forget";
+import { setHostEmailPings } from "@/core/notifications/host-email-settings";
 import { requireHost } from "@/lib/auth/current-host";
 import { parseServerEnvironment } from "@/lib/server/env";
 import { reportActionError } from "@/lib/server/action-errors";
@@ -210,14 +211,7 @@ export async function updateEmailPingsAction(
   const emailPings = formData.get("emailPings") === "true";
   try {
     const sql = sqlClient(getDatabaseConnection().db);
-    // host.id comes from the authenticated session, never from form input,
-    // so this always writes the caller's own row.
-    await sql`
-      insert into public.host_notification_settings (host_id, home_id, email_pings)
-      values (${host.id}, ${host.homeId}, ${emailPings})
-      on conflict (host_id) do update
-      set email_pings = excluded.email_pings, updated_at = now()
-    `;
+    await sql.begin((tx) => setHostEmailPings(tx, host, emailPings));
     revalidatePath(`/${locale}/settings`);
     return "saved";
   } catch (error) {

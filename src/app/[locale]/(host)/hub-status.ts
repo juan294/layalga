@@ -9,6 +9,7 @@ export interface HubStatusData {
   visitsThisMonth: number;
   familiesOnFile: number;
   emailPingsEnabled: boolean;
+  emailDeliveryUnconfirmed: boolean;
   maxFamiliesWithChildren: number;
   activityRecorded: boolean;
 }
@@ -53,12 +54,37 @@ export async function loadHubStatuses(
       join public.invitations invitation on invitation.party_id = party.id
       where party.home_id = ${homeId}
     `,
-    sql<{ email_pings: boolean | null }[]>`
-      select settings.email_pings
+    sql<{ email_pings: boolean | null; unconfirmed: boolean }[]>`
+      select settings.email_pings, exists (
+        select 1 from public.host_email_pings ping
+        where ping.home_id = host.home_id and ping.host_id = host.id
+          and ping.status in ('unknown', 'exhausted', 'failed', 'sending')
+          and ping.error_name is distinct from 'ObsoleteNotification'
+          and case ping.kind
+            when 'pending_decision' then exists (
+              select 1 from public.pending_decisions d
+              where d.id = ping.source_id and d.home_id = host.home_id and d.status = 'pending'
+            )
+            when 'pending_stay_request' then exists (
+              select 1 from public.stay_requests r
+              where r.id = ping.source_id and r.home_id = host.home_id and r.status = 'pending'
+                and lower(r.stay) >= (now() at time zone home.timezone)::date
+            )
+            when 'reconfirm_escalation' then exists (
+              select 1 from public.notifications n
+              join public.visits v on v.id = n.visit_id and v.home_id = n.home_id
+              where n.id = ping.source_id and n.kind = ping.kind and n.home_id = host.home_id
+                and n.recipient_kind = 'host' and n.recipient_id = host.id
+                and n.created_at >= v.reconfirm_requested_at
+                and v.status = 'escalated' and upper(v.stay) > (now() at time zone home.timezone)::date
+            )
+          end
+      ) as unconfirmed
       from public.hosts host
+      join public.homes home on home.id = host.home_id
       left join public.host_notification_settings settings
-        on settings.host_id = host.id
-      where host.id = ${hostId}
+        on settings.host_id = host.id and settings.home_id = host.home_id
+      where host.id = ${hostId} and host.home_id = ${homeId}
     `,
     sql<{ recorded: boolean }[]>`
       select exists (
@@ -77,6 +103,7 @@ export async function loadHubStatuses(
     visitsThisMonth: visits?.count ?? 0,
     familiesOnFile: guests?.count ?? 0,
     emailPingsEnabled: emailPings?.email_pings ?? true,
+    emailDeliveryUnconfirmed: emailPings?.unconfirmed ?? false,
     maxFamiliesWithChildren: policy.maxFamiliesWithChildren,
     activityRecorded: activity?.recorded ?? false,
   };

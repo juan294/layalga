@@ -90,9 +90,17 @@ Cancellation releases occupancy and retires related pending decisions, agent run
 
 Confirmation schedules reconfirmation for 09:00 household time three days before arrival, or immediately when already inside that window. A chase opens a reconfirmation request; an unanswered request can escalate after 24 hours. A guest answer cancels the current escalation. Cancellation and rescheduling suppress obsolete work from the old state or cycle.
 
-Host email pings cover pending stay requests, booking decisions and reconfirmation escalations when configured and enabled for the host. Real guests can independently consent to verified email reminders and opt out. Guest contacts and their delivery records are web-only data, outside the agent database role and model prompt.
+You can turn email pings on or off for your account in **Settings**. Switching them off stops new authorizations. A message already authorized can still arrive. Other hosts have their own settings.
 
-Read delivery state separately from guest response. A failure to send is not evidence of silence. SES acceptance is not proof of inbox delivery; an uncertain provider outcome is retained without blindly retrying and risking a duplicate. See [guest email readiness](../release/guest-email-readiness.md) before any production activation.
+If **Today** warns that you may have missed an email, review **Guest stay requests**, **Pending decisions** and **Current visits** on that page. You can decide a request or follow up with a guest without waiting for email. The warning covers only your alerts. It clears on the next visit to **Today** once the relevant items are resolved or the email provider confirms acceptance.
+
+If a send fails before dispatch or the provider explicitly rejects it, the system can try again after five minutes, then after a further ten minutes. It stops after three attempts. When the provider may already have accepted a message, the system stops automatic retries to avoid duplicates. Provider acceptance does not guarantee inbox delivery. Check the visit record for the guest’s response.
+
+Guests can separately consent to verified email reminders and opt out. Only the web service can access their contact and delivery records. See [guest email readiness](../release/guest-email-readiness.md) before any production activation.
+
+### Upgrading host email delivery
+
+Operators must apply the database expansion first. Retire all previous web dispatchers and let in-flight sends finish before relying on one sender per attempt. Old dispatchers can reclaim legacy `sending` and `failed` rows. The new sender leaves those rows untouched because the provider may already have accepted the email. Older versions cannot process the new retry states. If recovery is needed, roll forward with a compatible sender.
 
 ## 8. Remembered room preferences
 

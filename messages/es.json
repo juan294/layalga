@@ -324,6 +324,7 @@
       "eyebrow": "Notificaciones",
       "title": "Avisos por correo",
       "description": "Se envían correos a {address} cuando una decisión te necesita o una reconfirmación se escala.",
+      "unconfirmed": "Puede que no te haya llegado un aviso por correo. Revisa las solicitudes, las decisiones pendientes y las visitas actuales.",
       "turnOff": "Desactivar avisos por correo",
       "turnOn": "Activar avisos por correo",
       "statusOn": "Los avisos por correo están activados.",
