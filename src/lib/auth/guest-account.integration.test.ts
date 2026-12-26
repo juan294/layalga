@@ -1,14 +1,23 @@
 import { randomUUID } from "node:crypto";
+import { renderToReadableStream } from "react-dom/server";
 
 import postgres from "postgres";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+vi.mock("next-intl/server", () => import("@/test-support/next-intl-server"));
 const auth = vi.hoisted(() => ({ userId: "" }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () =>
     (await import("@/test-support/web-session")).webSession(async () => ({
-      data: { user: { id: auth.userId } },
+      data: {
+        user: {
+          id: auth.userId,
+          email: "signed-in@example.test",
+          email_confirmed_at: "2026-01-01",
+          identities: [{ provider: "google" }],
+        },
+      },
     })),
 }));
 
@@ -16,7 +25,12 @@ import { claimPartyForUser } from "./party-claim";
 import { createFixtureHousehold } from "@/test-support/fixture-household";
 import { cancelAccountVisit } from "@/app/[locale]/visits/actions";
 import { findInvitationByToken } from "@/core/booking/invitations";
-import { closeDatabase } from "@/core/db/client";
+import { closeDatabase, getDatabaseConnection } from "@/core/db/client";
+import GuestAccountPage from "@/app/[locale]/visits/page";
+import { saveGuestEmail } from "@/app/[locale]/guest/email-actions";
+import { AccountEmailPreferences } from "@/components/guest/account-email-preferences";
+import { registerGuestContact } from "@/core/notifications/guest-contact";
+import en from "../../../messages/en.json";
 
 import {
   hasPartyForUser,
@@ -34,6 +48,127 @@ describe("guest account visit retrieval", () => {
   afterAll(async () => {
     await closeDatabase();
     await sql.end({ timeout: 5 });
+  });
+
+  it("reports a failed account contact read as unavailable", async () => {
+    // An invalid UUID makes the scoped query fail without interrupting the shared database.
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const stream = await renderToReadableStream(
+        await AccountEmailPreferences({
+          userId: "invalid-uuid",
+          verifiedEmail: null,
+          locale: "en",
+        }),
+      );
+      const html = await new Response(stream).text();
+      expect(html).toContain(en.GuestEmail.unavailable);
+      expect(html).not.toContain(en.GuestEmail.no_contact);
+      expect(html).not.toContain("<form");
+      expect(report).toHaveBeenCalledWith(
+        expect.stringContaining("[TABLE_FALLBACK]"),
+      );
+      expect(JSON.stringify(report.mock.calls)).not.toContain("invalid-uuid");
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it("keeps the right address and feedback on My visits, and checks a stale form again", async () => {
+    const home = await createFixtureHousehold(sql, {
+      label: `Guest emails ${randomUUID()}`,
+      tokenSecret: process.env.LINK_TOKEN_SECRET!,
+      parties: [
+        { familyName: "Rivera" },
+        { familyName: "Rivera" },
+        { familyName: "Rivera" },
+      ],
+    });
+    const user = randomUUID(),
+      other = randomUUID();
+    const [first, second, unrelated] = home.parties;
+    const options = getDatabaseConnection().sql.options;
+    const priorDebug = options.debug;
+    try {
+      await sql`insert into auth.users(id) values (${user}),(${other})`;
+      auth.userId = user;
+      for (const [index, guest] of home.parties.entries()) {
+        expect(
+          await claimPartyForUser(
+            guest.token,
+            guest === unrelated ? other : user,
+          ),
+        ).toBe(true);
+        await registerGuestContact(sql, {
+          ...guest,
+          homeId: home.homeId,
+          email: `email${index}@example.test`,
+          consent: true,
+          verifiedGoogle: true,
+          locale: "en",
+        });
+      }
+      for (const email of ["ses", "off"]) {
+        vi.stubEnv("EMAIL", email);
+        let contactStatements = 0;
+        options.debug = (_connection, query) => {
+          if (/guest_contacts|guest_email_outbox/.test(query))
+            contactStatements++;
+        };
+        const page = await GuestAccountPage({
+          params: Promise.resolve({ locale: "en" }),
+          searchParams: Promise.resolve({
+            email: "invalid",
+            emailInvitation: second!.invitationId,
+          }),
+        });
+        const html = await new Response(
+          await renderToReadableStream(page),
+        ).text();
+        const controls =
+          html.match(
+            /<details[^>]+data-testid="guest-email-preferences"[\s\S]*?<\/details>/g,
+          ) ?? [];
+        expect(controls).toHaveLength(2);
+        expect(html).not.toContain("email2@example.test");
+        for (const [index, guest] of [first!, second!].entries()) {
+          const control = controls.find((value) =>
+            value.includes(guest.invitationId),
+          )!;
+          expect(control).toContain(`email${index}@example.test`);
+          expect(control.includes(en.GuestEmail.invalid)).toBe(
+            guest === second,
+          );
+          expect(control.includes("signed-in@example.test")).toBe(
+            email === "ses",
+          );
+          expect(control.includes(en.GuestEmail.unavailable)).toBe(
+            email === "off",
+          );
+        }
+        expect(contactStatements).toBe(1);
+      }
+      await sql`update public.parties set auth_user_id=null where id=${second!.partyId}`;
+      const form = new FormData();
+      form.set("operation", "disable");
+      await expect(
+        saveGuestEmail(
+          { kind: "account", invitationId: second!.invitationId },
+          "en",
+          form,
+        ),
+      ).rejects.toMatchObject({
+        digest: expect.stringContaining("/en/visits?email=invalid"),
+      });
+      expect(
+        await sql`select consent from public.guest_contacts where invitation_id=${second!.invitationId}`,
+      ).toEqual([{ consent: true }]);
+    } finally {
+      options.debug = priorDebug;
+      vi.unstubAllEnvs();
+      await home.cleanup();
+      await sql`delete from auth.users where id in (${user},${other})`;
+    }
   });
 
   it("keeps claims, links, private visit notes and cancellation separate for two equal names", async () => {

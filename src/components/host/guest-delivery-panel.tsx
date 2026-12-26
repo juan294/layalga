@@ -37,10 +37,14 @@ export async function GuestDeliveryPanel({
   `;
   if (!visits.length) return null;
   const facts = new Map(
-    (await loadGuestDeliveryFacts(connection.db, homeId, clock)).map((fact) => [
-      fact.visitId,
-      fact,
-    ]),
+    (
+      await loadGuestDeliveryFacts(
+        connection.db,
+        homeId,
+        clock,
+        visits.map((v) => v.id),
+      )
+    ).map((fact) => [fact.visitId, fact]),
   );
   return (
     <section style={panelStyle} data-testid="guest-delivery-panel">
@@ -52,6 +56,7 @@ export async function GuestDeliveryPanel({
       <ul style={{ listStyle: "none", padding: 0 }}>
         {visits.map((visit) => {
           const fact = facts.get(visit.id);
+          if (!fact) return null;
           return (
             <li
               key={visit.id}
@@ -61,10 +66,10 @@ export async function GuestDeliveryPanel({
               {formatDateStay([visit.start, visit.end], locale)}
               <p
                 style={{ margin: "0.4rem 0" }}
-                data-delivery-status={fact?.status ?? "no_contact"}
+                data-delivery-status={fact.status}
               >
-                {t(`statuses.${fact?.status ?? "no_contact"}`)}
-                {fact?.sentAt
+                {t(`statuses.${fact.status}`)}
+                {fact.sentAt
                   ? ` · ${formatHouseholdDateTime(fact.sentAt, locale, visit.timezone)}`
                   : ""}
               </p>

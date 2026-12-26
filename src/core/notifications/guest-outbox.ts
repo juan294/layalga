@@ -318,8 +318,11 @@ export async function loadGuestDeliveryFacts(
   database: DatabaseClient,
   homeId: string,
   clock: Clock = new SystemClock(),
+  visibleIds?: readonly string[],
 ): Promise<GuestDeliveryFact[]> {
-  const rows = await sqlClient(database)<
+  if (visibleIds?.length === 0) return [];
+  const sql = sqlClient(database);
+  const rows = await sql<
     { visit_id: string; status: GuestDeliveryStatus; sent_at: Date | null }[]
   >`
     select visit.id as visit_id,
@@ -345,6 +348,7 @@ export async function loadGuestDeliveryFacts(
       order by outbox.created_at desc,outbox.id desc limit 1
     ) ping on true
     where visit.home_id=${homeId} and visit.status<>'cancelled'
+      ${visibleIds ? sql`and visit.id in ${sql(visibleIds)}` : sql``}
     order by lower(visit.stay),visit.id
   `;
   return rows.map((row) => ({

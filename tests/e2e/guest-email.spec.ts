@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 import en from "../../messages/en.json" with { type: "json" };
 import { SystemClock } from "../../src/core/clock";
+import { householdSeason } from "../../src/lib/season";
 import {
   loadLiveGuestContact,
   mintGuestCapability,
@@ -103,6 +104,70 @@ async function enrolledGuest(household: OpenHousehold) {
   const row = await loadLiveGuestContact(db, contact!.id, new Date());
   const verification = mintGuestCapability(row!, "verify", new Date());
   return { db, visitId, invitationId, originalToken, verification };
+}
+
+for (const [locale, device] of [
+  ["en", "desktop"],
+  ["es", "@mobile"],
+] as const) {
+  test(`${device} ${locale} uses one household photo on Today, invitation links and email sessions`, async ({
+    page,
+    context,
+    household,
+  }) => {
+    const guest = await enrolledGuest(household);
+    const verified = await verifyGuestContact(guest.db, guest.verification);
+    const season = householdSeason(new Date(), "Europe/Madrid");
+    const palette = season === "verano" ? "invierno" : "verano";
+    await page.goto(`/${locale}/sign-in?season=${palette}`);
+    const postcard = page.locator(".postcard__art picture");
+    await expect(postcard).toHaveCount(1);
+    await expect(postcard.locator("source")).toHaveAttribute(
+      "srcset",
+      `/landing/house-${palette}.webp`,
+    );
+
+    await page.goto(
+      `/${locale}/guest/return?capability=${encodeURIComponent(verified!.capability)}`,
+    );
+    const hero = page.getByTestId("today-hero");
+    const img = hero.locator("img");
+    for (const route of ["/guest", `/g/${guest.originalToken}`, ""]) {
+      if (!route) await household.signIn(context);
+      await page.goto(`/${locale}${route}?season=${palette}`);
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-season",
+        palette,
+      );
+      await expect(hero.locator("picture")).toHaveCount(1);
+      await expect(hero.locator("source")).toHaveAttribute(
+        "srcset",
+        `/landing/house-${season}.webp`,
+      );
+      await expect(img).toHaveAttribute("src", `/landing/house-${season}.jpg`);
+      await expect(img).toHaveAttribute("alt", "");
+      await expect(img).toHaveCSS("object-fit", "cover");
+      await expect(img).toHaveCSS("opacity", "1");
+      await expect(img).toHaveJSProperty(
+        "currentSrc",
+        new URL(`/landing/house-${season}.webp`, page.url()).href,
+      );
+      await img.evaluate((node: HTMLImageElement) => node.decode());
+      await expect(page.getByTestId("today-hero-stamp")).toHaveCount(
+        route ? 1 : 0,
+      );
+    }
+
+    // Let the browser select the JPEG when the source's advertised format is unsupported.
+    await hero.locator("source").evaluate((node: HTMLSourceElement) => {
+      node.type = "image/x-unsupported";
+    });
+    await expect(img).toHaveJSProperty(
+      "currentSrc",
+      new URL(`/landing/house-${season}.jpg`, page.url()).href,
+    );
+    await img.evaluate((node: HTMLImageElement) => node.decode());
+  });
 }
 
 test("email verification GET is read-only; explicit POST returns to the real visit for reconfirmation and cancellation", async ({

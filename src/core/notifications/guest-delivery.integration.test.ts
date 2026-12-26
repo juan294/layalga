@@ -6,6 +6,7 @@ import { EmailNotSentError } from "./ses-client";
 import {
   registerGuestContact,
   loadGuestContact,
+  listAccountEmailState,
   inspectGuestVerification,
   verifyGuestContact,
   resolveGuestReturnCapability,
@@ -54,7 +55,159 @@ async function chase(f: Awaited<ReturnType<typeof fixture>>, now: Date) {
   return { visitId, jobId, notificationId };
 }
 
+describe("My visits contact reads", () => {
+  it("uses only the latest delivery in this generation and agrees with a single live invitation", async () => {
+    const f = await fixture(),
+      time = clock(),
+      userId = randomUUID();
+    const email = "guest@example.test";
+    const list = () => listAccountEmailState(db, userId, time);
+    async function check(
+      expected: Awaited<ReturnType<typeof loadGuestContact>>,
+    ) {
+      expect(await list()).toEqual([
+        {
+          invitationId: f.invitationId,
+          familyName: "Private Family",
+          state: expected,
+        },
+      ]);
+      expect(await loadGuestContact(db, f, time)).toEqual(expected);
+    }
+    try {
+      await db`insert into auth.users(id) values (${userId})`;
+      await db`update public.parties set auth_user_id=${userId} where id=${f.partyId}`;
+      await check({ status: "no_contact", email: null, deliveryFailed: false });
+      const input = { ...f, email, consent: true, locale: "en" } as const;
+      await registerGuestContact(db, input, time, secret);
+      await registerGuestContact(db, input, time, secret);
+      // Older generation arrives later. Within generation 2 the larger ID wins a tie.
+      const [oldest, latest] = [randomUUID(), randomUUID()].sort();
+      await db`update public.guest_email_outbox set status='failed', error_name='UnknownDelivery',
+        created_at=created_at+interval '1 hour' where home_id=${f.homeId} and generation=1`;
+      await db`update public.guest_email_outbox set id=${oldest!}, status='sent'
+        where home_id=${f.homeId} and generation=2`;
+      await db`insert into public.guest_email_outbox(id,home_id,contact_id,generation,kind,source_id,status,error_name,available_at,created_at)
+        select ${latest!},home_id,contact_id,generation,kind,gen_random_uuid(),'failed','NotSent',available_at,created_at
+        from public.guest_email_outbox where id=${oldest!}`;
+      await check({ status: "unverified", email, deliveryFailed: true });
+      await db`update public.guest_email_outbox set error_name='UnknownDelivery' where id=${latest!}`;
+      await check({
+        status: "unverified",
+        email,
+        deliveryFailed: false,
+        deliveryUnknown: true,
+      });
+      await db`update public.guest_email_outbox set created_at=created_at+interval '1 minute' where id=${oldest!}`;
+      await check({ status: "unverified", email, deliveryFailed: false });
+      await disableGuestContact(db, f, time);
+      await check({ status: "disabled", email, deliveryFailed: false });
+      await registerGuestContact(
+        db,
+        { ...input, verifiedGoogle: true },
+        time,
+        secret,
+      );
+      await check({ status: "enabled", email, deliveryFailed: false });
+      await expect(
+        db`update public.invitations set link_token=null where id=${f.invitationId}`,
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint_name: "invitations_link_lifecycle_check",
+      });
+      await db`update public.invitations set link_token=null, link_token_expires_at=null where id=${f.invitationId}`;
+      expect(await list()).toEqual([]);
+      await expect(loadGuestContact(db, f, time)).rejects.toMatchObject({
+        code: "unavailable",
+      });
+    } finally {
+      await db`delete from public.homes where id=${f.homeId}`;
+      await db`delete from auth.users where id=${userId}`;
+    }
+  });
+
+  it("limits the current owner's eligible invitations after filtering", async () => {
+    const f = await fixture(),
+      userId = randomUUID();
+    try {
+      await db`insert into auth.users(id) values (${userId})`;
+      await db`update public.parties set auth_user_id=${userId} where id=${f.partyId}`;
+      await db`update public.invitations set link_token_revoked_at=now() where id=${f.invitationId}`;
+      const invitations = await db<
+        { id: string; ordinal: number }[]
+      >`insert into public.invitations(home_id, host_id, party_id, raw_message, created_at, status, link_token, link_token_expires_at)
+        select ${f.homeId},${f.hostId},${f.partyId},n::text,'2026-09-10'::timestamptz+n*interval '1 second',
+          case when n=103 then 'cancelled' else 'tentative' end, gen_random_uuid()::text,
+          case when n=102 then '2026-09-10'::timestamptz else '2027-01-01'::timestamptz end
+        from generate_series(1,103) n returning id,raw_message::int as ordinal`;
+      const expected = invitations
+        .filter(({ ordinal }) => ordinal >= 2 && ordinal <= 101)
+        .sort((a, b) => b.ordinal - a.ordinal);
+      const list = () => listAccountEmailState(db, userId, clock());
+      expect((await list()).map((item) => item.invitationId)).toEqual(
+        expected.map((row) => row.id),
+      );
+      await db`update public.parties set auth_user_id=null where id=${f.partyId}`;
+      expect(await list()).toEqual([]);
+    } finally {
+      await db`delete from public.homes where id=${f.homeId}`;
+      await db`delete from auth.users where id=${userId}`;
+    }
+  });
+});
+
 describe("consented guest delivery", () => {
+  it("only reports visible visits that still belong to this home and remain active", async () => {
+    const a = await fixture(),
+      b = await fixture(),
+      time = clock();
+    try {
+      const first = await chase(a, time.now()),
+        other = await chase(b, time.now());
+      expect(await loadGuestDeliveryFacts(db, a.homeId, time, [])).toEqual([]);
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, [other.visitId]),
+      ).toEqual([]);
+      const selected = [first.visitId, other.visitId];
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toEqual([
+        { visitId: first.visitId, status: "no_contact", sentAt: null },
+      ]);
+      emailEnv();
+      const enroll = (email: string) =>
+        registerGuestContact(
+          db,
+          { ...a, email, locale: "en", consent: true, verifiedGoogle: true },
+          time,
+          secret,
+        );
+      await enroll("initial@example.test");
+      const record =
+        () => db`insert into public.guest_email_outbox(home_id,contact_id,generation,kind,source_id,status,available_at,created_at)
+      select home_id,id,generation,'reconfirm_chase',${first.notificationId},'queued',now(),now() from public.guest_contacts where invitation_id=${a.invitationId}`;
+      await record();
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toMatchObject([{ status: "queued" }]);
+      await enroll("current@example.test");
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toMatchObject([{ status: "ready" }]);
+      await record();
+      await db`update public.guest_email_outbox set status='failed',error_name='UnknownDelivery' where home_id=${a.homeId} and generation=2`;
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toMatchObject([{ status: "unknown" }]);
+      await db`update public.visits set status='cancelled' where id=${first.visitId}`;
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toEqual([]);
+    } finally {
+      await db`delete from public.homes where id in (${a.homeId},${b.homeId})`;
+    }
+  });
+
   it.each(["verification", "reconfirm_chase"] as const)(
     "quarantines a provider-accepted %s whose response was lost without resending",
     async (kind) => {

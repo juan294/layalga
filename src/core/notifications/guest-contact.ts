@@ -188,19 +188,84 @@ async function assertAuthority(
   `;
   if (!invitation) throw new GuestContactError("unavailable");
 }
-function state(
-  row: Pick<GuestContactRow, "email" | "consent" | "verified_at"> | undefined,
-): GuestContactState {
+
+interface ContactFields {
+  email: string | null;
+  consent: boolean | null;
+  verified_at: Date | null;
+}
+interface DeliveryFields {
+  failed: boolean | null;
+  unknown: boolean | null;
+}
+function state(row: ContactFields | undefined): GuestContactState {
   return {
-    status: !row
-      ? "no_contact"
-      : !row.consent
-        ? "disabled"
-        : row.verified_at
-          ? "enabled"
-          : "unverified",
+    status:
+      row?.email == null
+        ? "no_contact"
+        : !row.consent
+          ? "disabled"
+          : row.verified_at
+            ? "enabled"
+            : "unverified",
     email: row?.email ?? null,
   };
+}
+
+function displayState(
+  row: (ContactFields & Partial<DeliveryFields>) | undefined,
+): GuestContactState {
+  return {
+    ...state(row),
+    deliveryFailed: row?.failed ?? false,
+    ...(row?.consent && !row.verified_at && row.unknown
+      ? { deliveryUnknown: true }
+      : {}),
+  };
+}
+
+/** My visits passes the verified account ID. The write action checks the claim again. */
+export async function listAccountEmailState(
+  database: DatabaseClient,
+  userId: string,
+  clock?: Clock,
+) {
+  const sql = sqlClient(database);
+  const rows = await sql<
+    (ContactFields &
+      DeliveryFields & {
+        id: string;
+        family_name: string;
+        available: boolean;
+      })[]
+  >`
+    with owned as (
+      select i.id, i.home_id, i.party_id, i.created_at, p.family_name,
+        i.link_token is not null as available
+      from public.invitations i
+      join public.parties p on p.home_id = i.home_id and p.id = i.party_id
+      where p.auth_user_id = ${userId} and i.status <> 'cancelled'
+        and i.link_token_revoked_at is null
+        and i.link_token_expires_at > ${clock ? clock.now().toISOString() : sql`now()`}
+      order by i.created_at desc, i.id
+      limit 100
+    )
+    select distinct on (i.created_at, i.id)
+      i.id, i.family_name, i.available, c.email, c.consent, c.verified_at,
+      d.status = 'failed' and d.error_name <> 'UnknownDelivery' as failed,
+      d.status = 'failed' and d.error_name = 'UnknownDelivery' and d.kind = 'verification' as unknown
+    from owned i
+    left join public.guest_contacts c on i.available and c.invitation_id = i.id
+      and c.home_id = i.home_id and c.party_id = i.party_id
+    left join public.guest_email_outbox d on d.contact_id = c.id
+      and d.home_id = c.home_id and d.generation = c.generation
+    order by i.created_at desc, i.id, d.created_at desc, d.id desc
+  `;
+  return rows.map((row) => ({
+    invitationId: row.id,
+    familyName: row.family_name,
+    state: row.available ? displayState(row) : null,
+  }));
 }
 export async function loadGuestContact(
   database: DatabaseClient,
@@ -213,20 +278,14 @@ export async function loadGuestContact(
     GuestContactRow[]
   >`select * from public.guest_contacts where invitation_id=${authority.invitationId} and home_id=${authority.homeId} and party_id=${authority.partyId}`;
   const [failure] = row
-    ? await sql<{ failed: boolean; unknown: boolean }[]>`
+    ? await sql<DeliveryFields[]>`
     select status='failed' and error_name<>'UnknownDelivery' as failed,
       status='failed' and error_name='UnknownDelivery' and kind='verification' as unknown
     from public.guest_email_outbox where contact_id=${row.id} and generation=${row.generation}
     order by created_at desc,id desc limit 1
   `
     : [];
-  return {
-    ...state(row),
-    deliveryFailed: failure?.failed ?? false,
-    ...(row?.consent && !row.verified_at && failure?.unknown
-      ? { deliveryUnknown: true }
-      : {}),
-  };
+  return displayState(row && { ...row, ...failure });
 }
 export async function registerGuestContact(
   database: DatabaseClient,

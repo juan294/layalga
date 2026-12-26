@@ -1,8 +1,38 @@
 import { randomUUID } from "node:crypto";
+import { renderToStaticMarkup } from "react-dom/server";
 import postgres from "postgres";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+const session = vi.hoisted(() => ({ userId: "", capability: "" }));
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () =>
+    (await import("@/test-support/web-session")).webSession(async () => ({
+      data: { user: { id: session.userId } },
+    })),
+}));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: (key: string) =>
+      key === GUEST_EMAIL_COOKIE ? { value: session.capability } : undefined,
+  }),
+}));
+vi.mock("next/server", () => ({ after: vi.fn() }));
+vi.mock("next-intl/server", async () => ({
+  ...(await import("@/test-support/next-intl-server")),
+  getMessages: async () => (await import("../../../messages/en.json")).default,
+}));
+import HostTodayPage from "@/app/[locale]/(host)/page";
+import GuestPage from "@/app/[locale]/g/[token]/page";
+import GuestSessionPage from "@/app/[locale]/guest/page";
+import { GuestShell } from "@/components/guest/guest-shell";
+import { GUEST_EMAIL_COOKIE } from "@/lib/auth/guest-email-cookie";
+import { createFixtureHousehold } from "@/test-support/fixture-household";
+import {
+  registerGuestContact,
+  loadLiveGuestContact,
+  mintGuestCapability,
+} from "@/core/notifications/guest-contact";
 import { findGuestOptionsForAuthority } from "./guest-actions";
 import { closeDatabase } from "@/core/db/client";
 
@@ -16,6 +46,73 @@ afterAll(async () => {
   await closeDatabase();
 });
 afterEach(() => vi.unstubAllEnvs());
+
+it("Today and both guest routes use the new household season before UTC midnight", async () => {
+  const home = await createFixtureHousehold(db, {
+    label: `Season ${randomUUID()}`,
+    tokenSecret: process.env.LINK_TOKEN_SECRET!,
+  });
+  const guest = home.parties[0]!;
+  session.userId = randomUUID();
+  try {
+    await db`insert into auth.users(id) values (${session.userId})`;
+    await db`update public.hosts set auth_user_id=${session.userId} where id=${home.hostIds[0]!}`;
+    await registerGuestContact(db, {
+      ...guest,
+      homeId: home.homeId,
+      email: "season@example.test",
+      locale: "en",
+      consent: true,
+      verifiedGoogle: true,
+    });
+    const [row] = await db<
+      { id: string }[]
+    >`select id from public.guest_contacts where invitation_id=${guest.invitationId}`;
+    const contact = await loadLiveGuestContact(db, row!.id, new Date());
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (const [month, season] of [
+      ["03", "primavera"],
+      ["06", "verano"],
+      ["09", "otono"],
+      ["12", "invierno"],
+    ]) {
+      vi.setSystemTime(new Date(`2026-${month}-20T23:30:00Z`));
+      session.capability = mintGuestCapability(contact!, "return", new Date());
+      const request = {
+        params: Promise.resolve({ locale: "en" as const }),
+        searchParams: Promise.resolve({}),
+      };
+      const host = await HostTodayPage(request);
+      const heroes = [renderToStaticMarkup(host.props.children[0])];
+      const link = await GuestPage({
+        ...request,
+        params: Promise.resolve({ locale: "en", token: guest.token }),
+      });
+      for (const page of [link, await GuestSessionPage(request)]) {
+        expect(page.type).toBe(GuestShell);
+        // Exercise the real shell without rendering unrelated interactive controls.
+        heroes.push(
+          renderToStaticMarkup(
+            await GuestShell({
+              ...page.props,
+              primaryPanel: null,
+              managePanel: null,
+            }),
+          ),
+        );
+      }
+      for (const hero of heroes) {
+        expect(hero.match(/house-[^.]+\.webp/g)).toEqual([
+          `house-${season}.webp`,
+        ]);
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+    await home.cleanup();
+    await db`delete from auth.users where id=${session.userId}`;
+  }
+});
 
 it.each(["expired", "live", "private"] as const)(
   "guest search respects %s occupancy at the current time",

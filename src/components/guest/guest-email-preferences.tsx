@@ -1,7 +1,9 @@
+import "server-only";
 import { getTranslations } from "next-intl/server";
 import { saveGuestEmail } from "@/app/[locale]/guest/email-actions";
 import { getDatabaseConnection } from "@/core/db/client";
 import {
+  type GuestContactState,
   GuestContactError,
   loadGuestContact,
 } from "@/core/notifications/guest-contact";
@@ -12,6 +14,13 @@ import {
 import { GuestActionButton } from "./guest-action-button";
 import { Field } from "./field";
 import styles from "./guest-ledger.module.css";
+
+export function unavailableContact(error: unknown) {
+  if (!(error instanceof GuestContactError)) {
+    console.error("[TABLE_FALLBACK] Could not read guest email preferences");
+  }
+  return null;
+}
 
 export async function GuestEmailPreferences({
   locale,
@@ -24,39 +33,43 @@ export async function GuestEmailPreferences({
 }) {
   const resolved = await resolveGuestContactAuthority(context);
   if (!resolved) return null;
-  return AuthorizedGuestEmailPreferences({
-    locale,
-    context,
-    feedback,
-    resolved,
-  });
+  const t = await getTranslations({ locale, namespace: "GuestEmail" });
+  const state = await loadGuestContact(
+    getDatabaseConnection().db,
+    resolved.authority,
+  ).catch(unavailableContact);
+  return (
+    <AuthorizedGuestEmailPreferences
+      locale={locale}
+      context={context}
+      feedback={feedback}
+      t={t}
+      state={state}
+      invitationId={resolved.authority.invitationId}
+      verifiedEmail={resolved.verifiedEmail}
+    />
+  );
 }
 
 /** Server-only read rendering for an identity and invitation already checked by the caller. */
-export async function AuthorizedGuestEmailPreferences({
+export function AuthorizedGuestEmailPreferences({
   locale,
   context,
   feedback,
-  resolved,
+  invitationId,
+  verifiedEmail,
+  state,
+  t,
 }: {
   locale: "en" | "es";
   context: GuestContactContext;
   feedback?: string;
-  resolved: NonNullable<
-    Awaited<ReturnType<typeof resolveGuestContactAuthority>>
-  >;
+  invitationId: string;
+  verifiedEmail: string | null;
+  state: GuestContactState | null;
+  t: Awaited<ReturnType<typeof getTranslations<"GuestEmail">>>;
 }) {
-  const t = await getTranslations({ locale, namespace: "GuestEmail" });
-  let state;
-  try {
-    state = await loadGuestContact(
-      getDatabaseConnection().db,
-      resolved.authority,
-    );
-  } catch (error) {
-    if (!(error instanceof GuestContactError)) throw error;
-    return <p className={styles.notice}>{t("unavailable")}</p>;
-  }
+  if (!state) return <p className={styles.notice}>{t("unavailable")}</p>;
   const action = saveGuestEmail.bind(null, context, locale);
   const unavailable = process.env.EMAIL !== "ses";
   const error =
@@ -68,7 +81,7 @@ export async function AuthorizedGuestEmailPreferences({
   return (
     <details
       className={styles.changeForm}
-      id={`guest-email-${resolved.authority.invitationId}`}
+      id={`guest-email-${invitationId}`}
       open={Boolean(feedback) || state.status === "unverified"}
       data-testid="guest-email-preferences"
     >
@@ -85,10 +98,10 @@ export async function AuthorizedGuestEmailPreferences({
         <p role="status">{t("unavailable")}</p>
       ) : (
         <form action={action} className={styles.changeForm}>
-          {resolved.verifiedEmail ? (
+          {verifiedEmail ? (
             <>
               <input type="hidden" name="addressSource" value="google" />
-              <p>{t("googleAddress", { email: resolved.verifiedEmail })}</p>
+              <p>{t("googleAddress", { email: verifiedEmail })}</p>
             </>
           ) : (
             <Field label={t("email")} name="reminder-email">
@@ -108,7 +121,7 @@ export async function AuthorizedGuestEmailPreferences({
           </label>
           <GuestActionButton
             className={styles.secondaryButton}
-            label={t(resolved.verifiedEmail ? "enable" : "verifySend")}
+            label={t(verifiedEmail ? "enable" : "verifySend")}
             pendingLabel={t("pending")}
             testId="guest-email-enable"
           />
@@ -128,4 +141,3 @@ export async function AuthorizedGuestEmailPreferences({
     </details>
   );
 }
-import "server-only";

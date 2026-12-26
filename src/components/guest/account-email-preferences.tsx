@@ -1,7 +1,13 @@
 import "server-only";
 
+import { getTranslations } from "next-intl/server";
 import { getDatabaseConnection } from "@/core/db/client";
-import { AuthorizedGuestEmailPreferences } from "./guest-email-preferences";
+import { listAccountEmailState } from "@/core/notifications/guest-contact";
+import {
+  AuthorizedGuestEmailPreferences,
+  unavailableContact,
+} from "./guest-email-preferences";
+import styles from "./guest-ledger.module.css";
 
 /** userId comes from auth.getUser() on the account page. Actions recheck ownership. */
 export async function AccountEmailPreferences({
@@ -17,34 +23,26 @@ export async function AccountEmailPreferences({
   feedback?: string;
   feedbackInvitation?: string;
 }) {
-  const invitations = await getDatabaseConnection().sql<
-    { id: string; home_id: string; party_id: string; family_name: string }[]
-  >`
-    select i.id, i.home_id, i.party_id, p.family_name from public.invitations i
-    join public.parties p on p.id = i.party_id and p.home_id = i.home_id
-    where p.auth_user_id = ${userId} and i.status <> 'cancelled'
-      and i.link_token_revoked_at is null
-      and i.link_token_expires_at > now()
-    order by i.created_at desc limit 100
-  `;
+  const t = await getTranslations({ locale, namespace: "GuestEmail" });
+  const invitations = await listAccountEmailState(
+    getDatabaseConnection().db,
+    userId,
+  ).catch(unavailableContact);
+  if (!invitations) return <p className={styles.notice}>{t("unavailable")}</p>;
   return (
     <>
-      {invitations.map((invitation) => (
-        <section key={invitation.id}>
-          <strong>{invitation.family_name}</strong>
+      {invitations.map(({ invitationId, familyName, state }) => (
+        <section key={invitationId}>
+          <strong>{familyName}</strong>
           <AuthorizedGuestEmailPreferences
             locale={locale}
-            context={{ kind: "account", invitationId: invitation.id }}
-            resolved={{
-              authority: {
-                invitationId: invitation.id,
-                homeId: invitation.home_id,
-                partyId: invitation.party_id,
-              },
-              verifiedEmail,
-            }}
+            context={{ kind: "account", invitationId }}
+            invitationId={invitationId}
+            verifiedEmail={verifiedEmail}
+            state={state}
+            t={t}
             feedback={
-              feedbackInvitation === invitation.id ? feedback : undefined
+              feedbackInvitation === invitationId ? feedback : undefined
             }
           />
         </section>

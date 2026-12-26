@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest";
 
-import { SEASONS, currentSeason, parseSeason, type Season } from "./season";
+import {
+  SEASONS,
+  currentSeason,
+  householdSeason,
+  parseSeason,
+  type Season,
+} from "./season";
 
 const boundaries: [string, Season][] = [
   ["2026-03-20T12:00:00", "invierno"],
@@ -32,5 +38,11 @@ describe("seasonal palette", () => {
     expect(parseSeason("autumn")).toBeNull();
     expect(parseSeason(null)).toBeNull();
     expect(parseSeason(undefined)).toBeNull();
+  });
+
+  test("the household calendar picks the photograph across midnight", () => {
+    const now = "2026-03-20T23:30:00Z";
+    expect(householdSeason(now, "Europe/Madrid")).toBe("primavera");
+    expect(householdSeason(now, "America/New_York")).toBe("invierno");
   });
 });

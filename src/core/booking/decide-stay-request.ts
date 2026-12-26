@@ -2,12 +2,15 @@ import "@/core/server-only";
 import { isDeepStrictEqual } from "node:util";
 import type { TransactionSql } from "postgres";
 import { z } from "zod";
-import { configuredScheduler } from "@/agent/scheduler";
+import { configuredScheduler, NoopScheduler } from "@/agent/scheduler";
 import { SystemClock, type Clock } from "@/core/clock";
 import { auditHostAction } from "@/core/host-operations";
 import { getDatabaseConnection } from "@/core/db/client";
 import type { Locale, StayRequestStatus } from "@/core/db/schema";
-import type { JobScheduler } from "@/core/reconfirmation/jobs";
+import {
+  noopJobScheduler,
+  type JobScheduler,
+} from "@/core/reconfirmation/jobs";
 import {
   BookingPolicyError,
   RoomOverflowApprovalRequiredError,
@@ -282,11 +285,19 @@ export async function decideRequestedStay(
   );
   if (committed.scheduling) {
     try {
-      await syncChaseJob(
-        sql,
-        options.scheduler ?? configuredScheduler(),
-        committed.scheduling,
-      );
+      const scheduler = options.scheduler ?? configuredScheduler();
+      const builtInNoop =
+        scheduler === noopJobScheduler ||
+        (Object.getPrototypeOf(scheduler) === NoopScheduler.prototype &&
+          scheduler.schedule === NoopScheduler.prototype.schedule);
+      // The confirmation transaction already inserted this chase for the tick runner.
+      if (
+        builtInNoop &&
+        committed.scheduling.request &&
+        committed.scheduling.cancelledExternalRefs.length === 0
+      )
+        return committed.result;
+      await syncChaseJob(sql, scheduler, committed.scheduling);
     } catch {
       // The durable job remains claimable by the normal tick runner.
       console.warn(

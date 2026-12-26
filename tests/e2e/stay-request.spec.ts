@@ -78,12 +78,46 @@ test("first-time guest reviews an exact stay, returns after cancelled login, sen
     const [before] =
       await household.db`select count(*)::int as n from public.stay_requests where home_id=${household.homeId}`;
     expect(before!.n).toBe(0);
-    await page.getByRole("button", { name: en.StayRequests.send }).click();
+    const send = page.getByRole("button", { name: en.StayRequests.send });
+    let committedId: string | undefined;
+    await page.route("**/en/requests/review", async (route) => {
+      if (!route.request().headers()["next-action"]) return route.fallback();
+      try {
+        const response = await route.fetch({ maxRedirects: 0 });
+        expect(response.status()).toBe(200);
+        const saved = await household.db`
+          select id, status, visit_id,
+            (select count(*)::int from public.visits where home_id=${household.homeId}) as visits
+          from public.stay_requests where home_id=${household.homeId}
+        `;
+        expect(saved).toEqual([
+          {
+            id: expect.any(String),
+            status: "pending",
+            visit_id: null,
+            visits: 0,
+          },
+        ]);
+        committedId = saved[0]!.id;
+      } finally {
+        await route.abort("connectionreset");
+      }
+    });
+    await send.click();
+    await expect(page.getByText(en.StayRequests.unavailable)).toBeVisible();
+    await page.unroute("**/en/requests/review");
+    await send.click();
     await expect(pageStatus(page)).toContainText(
       en.StayRequests.status.pending,
     );
     const path = new URL(page.url()).pathname;
     const id = path.split("/").at(-1)!;
+    expect(id).toBe(committedId);
+    await page.reload();
+    await expect(pageStatus(page)).toContainText(
+      en.StayRequests.status.pending,
+    );
+    await expect(page).toHaveURL(path);
     await expect(
       page.getByText("Can we bring our bikes?", { exact: false }),
     ).toBeVisible();

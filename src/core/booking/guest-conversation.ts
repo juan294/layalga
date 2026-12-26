@@ -40,7 +40,7 @@ const defaults = {
     if (requester.status === "unavailable") return "unavailable";
     if (requester.status !== "ok" || requester.userId !== expectedRequesterId)
       return null;
-    return listRequesterStayRequests(requester.userId);
+    return listRequesterStayRequests(requester.userId, 20);
   },
 };
 type Services = Omit<typeof defaults, "interpret"> & {

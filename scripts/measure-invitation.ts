@@ -158,6 +158,87 @@ async function trial(
   }
 }
 
+async function measureLoad(browser: Browser) {
+  const h = await openHousehold();
+  try {
+    for (let i = 0; i < 3; i++) {
+      const context = await browser.newContext();
+      try {
+        const page = await context.newPage();
+        await (
+          await context.newCDPSession(page)
+        ).send("Network.emulateNetworkConditions", profile);
+        await page.addInitScript(() => {
+          const sample = { ready: 0, lcp: 0 };
+          Object.assign(window, { sample });
+          new PerformanceObserver((entries) => {
+            for (const e of entries.getEntries())
+              sample.lcp = Math.round(e.startTime);
+          }).observe({ type: "largest-contentful-paint", buffered: true });
+          const observer = new MutationObserver(() => {
+            if (
+              document.querySelector(
+                '[data-webmcp-guest-search][data-hydrated="true"]',
+              )
+            ) {
+              sample.ready = Math.round(performance.now());
+              observer.disconnect();
+            }
+          });
+          observer.observe(document, {
+            subtree: true,
+            attributes: true,
+            childList: true,
+          });
+        });
+        for (const reload of [false, true]) {
+          if (reload) await page.reload();
+          else
+            await page.goto(
+              "http://127.0.0.1:3178/en/g/" + h.parties[0]!.token,
+            );
+          await page
+            .locator('[data-webmcp-guest-search][data-hydrated="true"]')
+            .waitFor();
+          await page.waitForLoadState("networkidle");
+          const sample = await page.evaluate(() => {
+            const transfers = ["navigation", "resource"].flatMap(
+              (type) =>
+                performance.getEntriesByType(
+                  type,
+                ) as PerformanceResourceTiming[],
+            );
+            return {
+              ...(
+                window as Window &
+                  typeof globalThis & { sample: { ready: number; lcp: number } }
+              ).sample,
+              bytes: transfers.reduce((sum, e) => sum + e.transferSize, 0),
+              pictures: transfers
+                .filter((e) => e.name.includes("/landing/house-"))
+                .map((e) => [new URL(e.name).pathname, e.encodedBodySize]),
+            };
+          });
+          console.log(JSON.stringify({ reload, ...sample }));
+          assert(sample.ready && sample.lcp);
+          if (!reload) {
+            assert.equal(sample.pictures.length, baseline ? 4 : 1);
+            if (
+              !baseline &&
+              sample.pictures[0]?.[0] === "/landing/house-invierno.webp"
+            )
+              assert.equal(sample.pictures[0][1], 95980);
+          }
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await h.close();
+  }
+}
+
 async function main() {
   assert(
     isLoopbackDatabase(process.env.DATABASE_URL!) &&
@@ -166,6 +247,7 @@ async function main() {
   );
   const browser = await chromium.launch();
   try {
+    if (process.argv.includes("--load")) return await measureLoad(browser);
     if (!process.argv.includes("--timing")) {
       for (const size of [1, 7, 30, 90]) await trial(browser, size, "two");
       for (const session of [false, true]) {

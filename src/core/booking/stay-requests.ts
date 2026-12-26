@@ -45,7 +45,7 @@ type SubmitOutcome =
   | { status: "invalid" | "stale" | "limit" };
 type Host = { id: string; homeId: string };
 type Reader =
-  | { userId: string; id?: string; handle?: string }
+  | { userId: string; id?: string; handle?: string; limit?: 20 | 21 }
   | { host: Host; id?: string };
 const uuid = z.uuid();
 
@@ -178,7 +178,8 @@ async function selectReceipts(tx: TransactionSql, reader: Reader) {
     from public.stay_requests r left join public.visits v on v.id=r.visit_id and v.home_id=r.home_id
     where ${scope(tx, reader)}
       ${"host" in reader ? tx`and r.status='pending'` : tx``}
-    order by (r.status='pending') desc,r.created_at desc,r.id`;
+    order by (r.status='pending') desc,r.created_at desc,r.id
+      ${"limit" in reader && reader.limit ? tx`limit ${reader.limit}` : tx``}`;
 }
 
 async function readReceipts(reader: Reader) {
@@ -221,9 +222,10 @@ export async function hasRequesterStayRequests(
 
 export async function listRequesterStayRequests(
   userId: string,
+  limit?: 20 | 21,
 ): Promise<StayRequestReceipt[]> {
   if (!uuid.safeParse(userId).success) return [];
-  return (await readReceipts({ userId })).map(receipt);
+  return (await readReceipts({ userId, limit })).map(receipt);
 }
 export async function getRequesterStayRequest(
   userId: string,

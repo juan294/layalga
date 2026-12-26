@@ -9,6 +9,9 @@ Private checks and the disposable stack receipt live under `docs/agents/perf-264
 - Phase 1. The first local build ran with memory off. Its 90-option correction sent 58,333 bytes instead of 59,053. The status text differs by eight bytes per option. Use the same unavailable preference path as the audit in both builds, with the local production model deliberately unconfigured and no network provider. Keep the off sample as a separate control. A short room label also differed from the audit fixture. Compare like inputs.
 - Phase 1. A native submission while scripts were held left a serialized room list in React's hidden action fields. The next search initially failed the wire assertion. Discard these fields as well as the previous result. Restoring validated controls after native submission also prevents a valid answer from being hidden. The authentication tests use the real session lookup through `src/app/[locale]/stays/actions.test.ts:178-235`. Existing 429 coverage at `src/lib/auth/session-user.test.ts:93-109` stays in place. The browser test uses a simulated WebMCP registration and a real booking form. Native browser support for that draft API is unverified.
 - Phase 2. A worker can lose its claim before it handles an error. For a saved host decision only the current worker can release it. The first full run showed that this rule stranded a reminder when the deadline sweeper had already failed its run. Restore the separate reminder check at `src/agent/run-task.ts:473-480`. The reviewer approved the correction. Check the narrower race between reading that failed run and a new claim on the same job in phase 7.
+- Phase 3. My visits must include only still-eligible invitations. PostgreSQL refused a missing token with a live expiry (23514) under `supabase/migrations/20260831001100_secure_invitation_identity.sql:31-34`. The later change at `supabase/migrations/20260831001400_retention_link_lifecycle_compat.sql:1-5` only drops the default. Keep the existing expiry filter. A null pair stays out of the list and cannot displace a live invitation. An unavailable row has no contact details or form.
+- Phase 3. The first visits probe signed in as a host and did four base reads. A local verified requester exercises the additional history check at `src/app/[locale]/layout.tsx:91-93` and matches the five-read baseline. Next.js sometimes streams a template inside a control. Check text in the completed DOM. A mixed working directory in an early history probe left an idle pool after fixture cleanup. I ended that task process and repeated the comparisons using only one checkout per process.
+- Phase 3. The server time zone changed the photo at a seasonal boundary. In Los Angeles a Madrid spring midnight selected winter. Test and compute the season from the household's calendar month and day. The first narrow WebKit captures showed the stamp over a dark tree. Extend the existing veil under narrow text at `src/components/host/today-hero.module.css:78`. A typecheck caught an invalid scheduler constructor narrowing. Check the concrete prototype and method before using the fast path.
 
 ## Phase 1. Searches and unfinished questions
 
@@ -60,3 +63,89 @@ Base `beb3637`. The interactions worker owned the host controls, actions and bro
 - The first full run caught a stranded reconfirmation job at `src/core/reconfirmation/jobs.test.ts:181-196`. After the repair all 96 targeted tests passed, including a running replacement and a dead run. A separate Settings navigation at `tests/e2e/host-view.spec.ts:686-694` was interrupted during a cold development compilation. The unchanged scenario passed three consecutive focused runs. No retries or timeout changes were added to the suite.
 
 - [x] Phase 2 gate. Bootstrap, typecheck, lint, 1,779 tests, 1,325 unit coverage tests, 85 browser cases (78 Chromium and 7 mobile WebKit), build, agent bundle and 10 local probe steps passed in order. Unit coverage was 56.97% statements, 54.16% branches, 59.01% functions and 58.22% lines. The private dispatch record validated. Continue with the booking measurements.
+
+## Phase 3. Page reads and booking costs
+
+Base `e247e3f`. The interactions worker owned the household photograph and My visits. The durability worker owned confirmation scheduling and the lost-reply browser cases. The coordinator owned the delivery panel, bounded receipts, measurement, mobile contrast and integration.
+
+- The original code loaded all four pictures and issued separate SQL for each contact. The new image and contact cases failed before the change. The batch at `src/core/notifications/guest-contact.ts:228-268` scopes by the verified account, home, party, invitation and generation. It uses the same server-side display state as an individual invitation. Tests cover local enabled and disabled email, authority lost after the page opened, different households, tie order, revocation and no contact.
+- The initial delivery test returned a row for an empty selection. A separate panel test reported a contact for a visit that had just been cancelled. Filter by the IDs displayed and skip facts that disappeared at `src/components/host/guest-delivery-panel.tsx:39-73`. The first receipt test returned 200 records for a 20-item chat response. Keep expiration inside the transaction, then limit the ordered SQL only for those two assistant callers at `src/core/booking/stay-requests.ts:169-189`.
+- In the isolated export, `sed -i '' 's/listRequests(access.userId, 21)/listRequests(access.userId, 20)/' src/mcp/tools.ts` broke the live protocol test. `node node_modules/vitest/vitest.mjs run --maxWorkers=1 --no-file-parallelism src/mcp/endpoint.integration.test.ts -t 'signals truncation'` reported false for 21 rows. Restoring the original file passed.
+- The original no-op scheduler touched the chase row after commit. A test compared row versions against the confirmed visit at `src/core/booking/stay-decision-races.integration.test.ts:130-177`. The repair at `src/core/booking/decide-stay-request.ts:283-304` leaves a committed job alone when nothing external needs cancellation and the built-in scheduler does no work. A custom scheduler still ran once. Six browser scenarios passed, including independent proof of a committed proposal and visit before the successful replies were dropped at `tests/e2e/stay-request.spec.ts:81-134` and `tests/e2e/stay-decision.spec.ts:97-161`.
+- The reviewer challenged the identity of the database role and the ordering of the assistant answer. I verified the role at `scripts/measure-booking.ts:150-151`. An owner connection failed the check as intended. I repeated both delivery series under the web role. The official client compared each projected field to the web history, including pending and confirmed stays at `src/mcp/endpoint.integration.test.ts:284-322`. The reviewer approved source tree `9ef122cd4573e7241f7b9b3814531447aa357dd4`. The final focused run passed 209 tests.
+- The simplification pass kept one household date calculation, one state projection and a shared fixture for terminal receipts. The expiry query stays independent of the display limit. The delivery panel omits cancelled facts, avoids an empty read and preserves the order of its original list.
+
+### Invitation load
+
+Three fresh Chromium contexts and their reloads used the phase 1 network profile. Run `pnpm exec tsx scripts/measure-invitation.ts --load`. On the baseline append `--baseline`. See `scripts/measure-invitation.ts:161-242`. The audit measured 693,446 cold bytes and 3,911 ms to form readiness. This comparison starts after phases 1 and 2. Transfer includes header estimates.
+
+| Load | Measure | Earlier trials | Current trials | Median change |
+| --- | --- | --- | --- | --- |
+| Cold | Bytes | 694024, 694008, 694033 | 426531, 426530, 426529 | 694024 → 426530 |
+| Cold | Largest paint ms | 3824, 3812, 3824 | 2532, 2516, 2512 | 3824 → 2516 |
+| Cold | Ready ms | 3871, 3895, 3896 | 2554, 2525, 2524 | 3895 → 2525 |
+| Reload | Bytes | 26861, 26845, 26824 | 25823, 25803, 25806 | 26845 → 25806 |
+| Reload | Largest paint ms | 588, 584, 584 | 580, 584, 576 | 584 → 580 |
+| Reload | Ready ms | 561, 552, 558 | 566, 572, 563 | 558 → 566 |
+
+Winter transferred 95,980 encoded image bytes in one request. The earlier total was 362,422. All 266,442 hidden bytes disappeared. I checked the token link, email session, Today and sign-in using Chromium and mobile WebKit in English and Spanish. The palette override left the household image intact. Switching the browser's advertised source to an unsupported type loaded the JPEG. Sign-in still followed its own override.
+
+I repeated the image comparison in reverse order. Cold readiness was 3,901, 3,902 and 3,888 ms before and 2,529, 2,530 and 2,547 ms after. Warm readiness was 549, 553 and 551 ms before and 568, 570 and 571 ms after. In a separate check of 15 warm reloads per build, median last script completion was 223.7 → 224.3 ms, document response end 343.5 → 344.3 ms, load 561 → 531.1 ms, largest paint 580 → 580 ms and form effect 549 → 566 ms. Warm form times were 552, 548, 549, 553, 543, 557, 546, 551, 549, 544, 549, 551, 546, 551, 552 → 571, 563, 562, 560, 564, 568, 566, 566, 563, 567, 561, 565, 568, 567, 566 ms. The 17 ms difference is repeatable on this local profile. No extra transfer or later paint accounts for it. The exact scheduling cause remains unverified. Keep the one-image version for the cold saving and leave the readiness marker unchanged.
+
+### My visits
+
+Run `pnpm exec tsx scripts/measure-booking.ts visits` with the phase 1 local server setup and WEB_URL set to the disposable web role. Use `--baseline` on the clean export. The same script accepts `delivery`, `receipts` and `confirm`. It uses loopback API 56621 and database 56622. The subjects have one linked party and zero visits. After a warm-up, each of the five authenticated gzip requests returned 200. I counted the controls in each response and checked the visible labels, status and feedback placement in the completed DOM. See `scripts/measure-booking.ts:31-133`.
+
+| Invitations / contacts | Web statements each | HTTP ms before | HTTP ms after | Median ms | Median decoded bytes |
+| --- | --- | --- | --- | --- | --- |
+| 0 / 0 | 5 → 5 | 24.82, 18.5, 18.15, 23.78, 20.27 | 24.07, 23.47, 22.1, 21.74, 21.94 | 20.27 → 22.1 | 67256 → 67253 |
+| 1 / 0 | 7 → 5 | 20.27, 22.27, 20.13, 21.16, 18.03 | 18.92, 22.69, 18.54, 16.83, 17.84 | 20.27 → 18.54 | 72213 → 71950 |
+| 5 / 0 | 15 → 5 | 18.72, 17.04, 18.88, 17.35, 16.38 | 19.47, 20.96, 22.02, 19.54, 20.09 | 17.35 → 20.09 | 91325 → 90122 |
+| 20 / 0 | 45 → 5 | 22.36, 25.63, 26.57, 24.55, 23.16 | 18.5, 19.25, 19.91, 19.72, 17.71 | 24.55 → 19.25 | 162970 → 161239 |
+| 20 / 20 | 65 → 5 | 39.04, 38.35, 38.98, 35.04, 36.76 | 20.7, 24.83, 23.55, 19.71, 18.99 | 38.35 → 20.7 | 188290 → 186436 |
+| 100 / 0 | 205 → 5 | 73.67, 90.36, 89.04, 80.02, 82.36 | 34.61, 26.17, 25.25, 26.54, 33.74 | 82.36 → 26.54 | 566900 → 548187 |
+| 100 / 100 | 305 → 5 | 120.17, 127.23, 115.59, 107, 104.94 | 32.59, 45.2, 34.6, 33.65, 45.08 | 115.59 → 34.6 | 695600 → 673973 |
+| 101 / 0 | 205 → 5 | 83.32, 73.36, 73.38, 59, 70.76 | 34.89, 29.08, 25.74, 26.01, 33.54 | 73.36 → 29.08 | 566700 → 532932 |
+
+### Delivery facts and receipts
+
+I selected the future visits using the audit distribution and compared the IDs returned by the real reader. Each sample used the web role, analyzed tables and `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)` on the captured parameterized SQL after discarding one warm-up. No contact rows entered the scale test. The tests cover separate generations, delivery statuses, another home and cancellation between reads at `src/core/notifications/guest-delivery.integration.test.ts:160`. An empty panel asked for no facts.
+
+| Visits | Rows | Earlier execution ms | Current execution ms | Median ms |
+| --- | --- | --- | --- | --- |
+| 10 | 10 → 5 | 0.107, 0.081, 0.057, 0.061, 0.424, 0.059, 0.071 | 0.112, 0.09, 0.141, 0.113, 0.121, 0.085, 0.104 | 0.071 → 0.112 |
+| 100 | 100 → 50 | 0.15, 0.136, 0.161, 0.187, 0.21, 0.444, 0.181 | 0.232, 0.208, 0.139, 0.145, 0.132, 0.133, 0.149 | 0.181 → 0.145 |
+| 500 | 500 → 50 | 0.42, 0.421, 0.552, 0.484, 0.562, 0.407, 0.55 | 0.306, 0.299, 0.349, 0.216, 0.347, 0.235, 0.225 | 0.484 → 0.299 |
+| 1000 | 1000 → 50 | 0.894, 1.008, 0.711, 0.78, 2.003, 0.859, 0.74 | 0.54, 0.584, 0.543, 0.62, 0.392, 0.297, 0.289 | 0.859 → 0.54 |
+
+Receipt counts below come from the web role's statement row counters before projection. A separate authenticated HTTP request checked every detail link. The ordering was identical. See `scripts/measure-booking.ts:204-299`.
+
+| Web links | Web bytes | Chat rows | Assistant rows |
+| --- | --- | --- | --- |
+| 19 | 75696 → 75693 | 19 → 19 | 19 → 19 |
+| 20 | 76164 → 76161 | 20 → 20 | 20 → 20 |
+| 21 | 76632 → 76629 | 21 → 20 | 21 → 21 |
+| 200 | 160604 → 160601 | 200 → 20 | 200 → 21 |
+
+### Confirmation
+
+One warm-up and five independent households per condition, 1 to 4 March 2027, two adults and one room. Delay applies to each PostgreSQL response chunk through local port 3180. Replay used five statements. Every confirmation produced one visit and one active chase due 26 February at 08:00 UTC. See `scripts/measure-confirmation.ts:33-194`.
+
+| Delay ms | Action | Calls | Earlier ms | Current ms | Median ms |
+| --- | --- | --- | --- | --- | --- |
+| 0 | search | 6 → 6 | 4.99, 3.47, 6.57, 3.38, 4.93 | 5.68, 2.85, 2.99, 4.08, 4.85 | 4.93 → 4.08 |
+| 0 | send | 13 → 13 | 13.21, 12.84, 17.36, 9.36, 14.55 | 15.69, 8, 8.4, 11.4, 16.7 | 13.21 → 11.4 |
+| 0 | resend | 4 → 4 | 3.23, 3.25, 4.12, 2.6, 2.71 | 3.11, 2.31, 2.55, 2.86, 3.17 | 3.23 → 2.86 |
+| 0 | receipt | 4 → 4 | 4.83, 2.66, 4.6, 3.06, 2.32 | 3.18, 2.28, 2.37, 3.24, 4.36 | 3.06 → 3.18 |
+| 0 | confirm | 54 → 46 | 55.01, 75.94, 61.47, 59.47, 54.12 | 42.66, 34.26, 37.75, 43.1, 45.19 | 59.47 → 42.66 |
+| 0 | replay | 5 → 5 | 3.77, 6.96, 4.11, 5.44, 3.16 | 3.38, 3.33, 4.42, 4.78, 3.77 | 4.11 → 3.77 |
+| 20 | search | 6 → 6 | 132.31, 134.1, 134.4, 134.55, 135.31 | 137.06, 130.66, 135.6, 135.74, 137.21 | 134.4 → 135.74 |
+| 20 | send | 13 → 13 | 446.52, 443.28, 435.36, 446.09, 441.58 | 444.07, 446.58, 441.15, 444.12, 442.77 | 443.28 → 444.07 |
+| 20 | resend | 4 → 4 | 135.66, 132.94, 132.25, 127.86, 132.7 | 132.3, 132.88, 133.16, 133.45, 128.75 | 132.7 → 132.88 |
+| 20 | receipt | 4 → 4 | 131.83, 129.61, 133.67, 132.78, 135 | 130.78, 134.09, 134.48, 133.89, 134.21 | 132.78 → 134.09 |
+| 20 | confirm | 54 → 46 | 2205.31, 2174.43, 2193.42, 2205.24, 2199.31 | 1903.11, 1902.94, 1891.65, 1890.53, 1868.52 | 2199.31 → 1891.65 |
+| 20 | replay | 5 → 5 | 179.24, 181.3, 180.05, 175.67, 176.97 | 176.27, 182.09, 176.71, 174.4, 174.97 | 179.24 → 176.27 |
+
+The confirmation budget passed in every trial. The audit measured 71.69 ms and 2,193.29 ms. An earlier pair measured 70.98 → 74.84 ms locally and 2,210.92 → 1,890.67 ms with delay. No-delay timings moved in both directions. The matched delayed sample improved by 14%. The replay still cost five statements.
+
+- [x] Phase 3 gate. Bootstrap, typecheck, lint, 1,797 tests, 1,332 unit coverage tests, 87 browser cases (79 Chromium and 8 mobile WebKit), build, agent bundle and 10 local probe steps passed in order. Unit coverage was 57.07% statements, 54.12% branches, 59.36% functions and 58.3% lines. The private dispatch record validated. Continue with network interruptions.

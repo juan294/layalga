@@ -254,7 +254,8 @@ export async function callTool(
           !(isPlainObject(args) && !Object.keys(args).length)
         )
           return answer("invalid", { next: NEXT.statusInvalid });
-        const receipts = await using.listRequests(access.userId);
+        // The projection shows twenty. One more row tells it when to link to more.
+        const receipts = await using.listRequests(access.userId, 21);
         if (!receipts.length) return answer("none", { next: NEXT.statusNone });
         return answer("success", requestsAnswer(receipts, appUrl));
       }
