@@ -1,0 +1,189 @@
+/** Run against a local production build on 3178 and its loopback TLS relay on 3179. */
+import assert from "node:assert/strict";
+import {
+  chromium,
+  devices,
+  expect,
+  webkit,
+  type Browser,
+} from "@playwright/test";
+import { isLoopbackDatabase } from "../src/core/db/connection-target";
+import { FIXTURE_ROOMS } from "../src/test-support/fixture-household";
+import { openHousehold } from "../tests/e2e/helpers/household";
+import {
+  registerGuestContact,
+  loadLiveGuestContact,
+  mintGuestCapability,
+} from "../src/core/notifications/guest-contact";
+import { GUEST_EMAIL_COOKIE } from "../src/lib/auth/guest-email-cookie";
+
+const from = process.env.MEASURE_FROM ?? "2027-02-01";
+const date = (days: number) =>
+  new Date(Date.parse(from) + days * 86400000).toISOString().slice(0, 10);
+const baseline = process.argv.includes("--baseline");
+const profile = {
+  offline: false,
+  latency: 200,
+  downloadThroughput: 200000,
+  uploadThroughput: 32000,
+};
+
+async function trial(
+  browser: Browser,
+  size: number,
+  kind: "two" | "short" | "long",
+  session = false,
+  slow = false,
+) {
+  const mobile = browser.browserType().name() === "webkit";
+  const origin = mobile ? "https://127.0.0.1:3179" : "http://127.0.0.1:3178";
+  const rooms =
+    kind === "two"
+      ? FIXTURE_ROOMS.slice(0, 2)
+      : Array.from({ length: 20 }, (_, i) => ({
+          ...FIXTURE_ROOMS[1]!,
+          name: "Room " + i,
+          guestLabel: ("Room " + i).padEnd(kind === "long" ? 120 : 10, "a"),
+          ...(kind === "long"
+            ? {
+                floorLabel: "b".repeat(120),
+                sleepingArrangement: "c".repeat(240),
+                overflowArrangement: "d".repeat(240),
+              }
+            : {}),
+        }));
+  const h = await openHousehold({
+    rooms,
+    parties: [{ familyName: "Guest", preferredStay: [from, date(1)] }],
+  });
+  const guest = h.parties[0]!;
+  try {
+    const context = await browser.newContext(
+      mobile ? { ...devices["iPhone 13"], ignoreHTTPSErrors: true } : {},
+    );
+    try {
+      if (session) {
+        await registerGuestContact(h.db, {
+          ...guest,
+          homeId: h.homeId,
+          locale: "en",
+          email: "test@example.test",
+          consent: true,
+          verifiedGoogle: true,
+        });
+        const [c] =
+          await h.db`select id from guest_contacts where invitation_id=${guest.invitationId}`;
+        const row = await loadLiveGuestContact(h.db, c!.id, new Date());
+        await context.addCookies([
+          {
+            name: GUEST_EMAIL_COOKIE,
+            value: mintGuestCapability(row!, "return", new Date()),
+            url: origin,
+          },
+        ]);
+      }
+      const page = await context.newPage();
+      if (slow)
+        await (
+          await context.newCDPSession(page)
+        ).send("Network.emulateNetworkConditions", profile);
+      await page.goto(
+        origin +
+          (mobile ? "/es" : "/en") +
+          (session ? "/guest" : "/g/" + guest.token),
+      );
+      const form = page.locator(
+        'form[data-webmcp-guest-search][data-hydrated="true"]',
+      );
+      await form.waitFor({ timeout: 8000 });
+      const count = async () =>
+        Number(
+          (
+            await h.db`select coalesce(sum(calls),0) as n from extensions.pg_stat_statements where userid='layalga_web_runtime'::regrole and toplevel`
+          )[0]!.n,
+        );
+      const results = [];
+      // Reload for a clean one-day control after the measured sequence.
+      for (const days of [size, 1, 1, 1]) {
+        if (results.length === 3) {
+          await page.reload();
+          await form.waitFor({ timeout: 8000 });
+        }
+        await form.locator("[name=to]").fill(date(days));
+        const response = page.waitForResponse(
+          (r) => r.request().method() === "POST",
+        );
+        const calls = await count();
+        const start = performance.now();
+        await page.getByTestId("find-options").click();
+        const r = await response;
+        const body = r.request().postDataBuffer()!;
+        if (r.ok()) {
+          await expect(page.getByTestId("guest-option")).toHaveCount(days);
+          await expect(page.getByTestId("guest-option").first()).toBeVisible();
+        }
+        const ms = Math.round(performance.now() - start);
+        if (r.ok()) {
+          const first = page.getByTestId("guest-option").first();
+          await expect(first).toHaveValue(`${from}|${date(1)}`);
+          await expect(first).toBeChecked();
+        }
+        const sql = (await count()) - calls;
+        const old =
+          body.includes("recommendedRoomIds") ||
+          body.includes("preferenceExplanation") ||
+          body.includes("sleepingArrangement");
+        results.push({ bytes: body.length, ms, sql, http: r.status(), old });
+        if (!baseline) {
+          assert.equal(r.status(), 200);
+          assert.equal(old, false);
+          if (!session) assert.equal(sql, 6);
+        }
+        if (!r.ok()) break;
+      }
+      const clean = results.length === 4 ? results.pop() : undefined;
+      if (!baseline) {
+        assert(clean);
+        for (const repeat of results.slice(1))
+          assert(Math.abs(repeat.bytes - clean.bytes) <= 512);
+      }
+      console.log(
+        JSON.stringify({ kind, size, mobile, session, slow, results, clean }),
+      );
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await h.close();
+  }
+}
+
+async function main() {
+  assert(
+    isLoopbackDatabase(process.env.DATABASE_URL!) &&
+      process.env.MEASURE_LOCAL === "1",
+    "Use a disposable local stack and MEASURE_LOCAL=1",
+  );
+  const browser = await chromium.launch();
+  try {
+    if (!process.argv.includes("--timing")) {
+      for (const size of [1, 7, 30, 90]) await trial(browser, size, "two");
+      for (const session of [false, true]) {
+        await trial(browser, 90, "short", session);
+        await trial(browser, 90, "long", session);
+      }
+    }
+    for (let i = 0; i < 3; i++) await trial(browser, 90, "two", false, true);
+  } finally {
+    await browser.close();
+  }
+  if (!process.argv.includes("--timing")) {
+    const mobile = await webkit.launch();
+    try {
+      await trial(mobile, 90, "two");
+    } finally {
+      await mobile.close();
+    }
+  }
+}
+void main();

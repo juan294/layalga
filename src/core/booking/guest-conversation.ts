@@ -21,7 +21,7 @@ import {
 } from "./public-listings";
 import { searchPublicStays, type PublicStayOption } from "./public-stay-search";
 import { listRequesterStayRequests } from "./stay-requests";
-import { verifiedRequester } from "@/lib/auth/verified-requester";
+import { lookUpRequester } from "@/lib/auth/verified-requester";
 import { recommendRoomsWithOverflow } from "@/core/rooms/recommendation";
 import type { GuestRoomOption } from "@/core/rooms/types";
 import type { GuestSearchCriteria } from "./stay-options";
@@ -32,9 +32,15 @@ const defaults = {
   discover: discoverPublicListings,
   resolve: resolvePublicListing,
   search: searchPublicStays,
-  receipts: async (): Promise<GuestConversationReceipt[] | null> => {
-    const user = await verifiedRequester();
-    return user ? await listRequesterStayRequests(user.userId) : null;
+  receipts: async (
+    expectedRequesterId?: string,
+  ): Promise<GuestConversationReceipt[] | null | "unavailable"> => {
+    if (!expectedRequesterId) return null;
+    const requester = await lookUpRequester();
+    if (requester.status === "unavailable") return "unavailable";
+    if (requester.status !== "ok" || requester.userId !== expectedRequesterId)
+      return null;
+    return listRequesterStayRequests(requester.userId);
   },
 };
 type Services = Omit<typeof defaults, "interpret"> & {
@@ -250,6 +256,7 @@ async function discoverName(name: string, services: Services) {
 export async function guestTurn(
   input: unknown,
   services: Services = defaults,
+  expectedRequesterId?: string,
 ): Promise<GuestConversationReply> {
   const validated = conversationInput.safeParse(input);
   const locale = validated.success
@@ -291,7 +298,8 @@ export async function guestTurn(
         : reply("submit", "submit");
     if (status.test(clean)) {
       // Treat ownership as a property of the signed-in session, never of the input text.
-      const records = await services.receipts();
+      const records = await services.receipts(expectedRequesterId);
+      if (records === "unavailable") return reply("unavailable", "unavailable");
       if (!records) return reply("sign_in", "sign_in");
       const receipts = records
         .slice(0, 20)

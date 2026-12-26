@@ -19,6 +19,64 @@ test.use({
   },
 });
 
+test.describe("invited guest", () => {
+  test.use({
+    householdOptions: { parties: [{ familyName: "Email Guest Family" }] },
+  });
+  test("repeat session searches carry no old rooms or invitation token", async ({
+    household,
+    page,
+    context,
+  }) => {
+    const { db, homeId } = household;
+    const guest = household.parties[0]!;
+    await registerGuestContact(
+      db,
+      {
+        ...guest,
+        homeId,
+        locale: "en",
+        email: "guest@example.test",
+        consent: true,
+        verifiedGoogle: true,
+      },
+      new SystemClock(),
+    );
+    const [contact] = await db<
+      { id: string }[]
+    >`select id from guest_contacts where invitation_id=${guest.invitationId}`;
+    const row = await loadLiveGuestContact(db, contact!.id, new Date());
+    const capability = mintGuestCapability(row!, "return", new Date());
+    await page.goto(
+      `/en/guest/return?capability=${encodeURIComponent(capability)}`,
+    );
+    await expect(page.locator("[data-webmcp-guest-search]")).toHaveAttribute(
+      "data-hydrated",
+      "true",
+    );
+    const posted: boolean[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST") {
+        const body = r.postDataBuffer()!;
+        posted.push(
+          body.includes("recommendedRoomIds") || body.includes(guest.token),
+        );
+      }
+    });
+    for (let i = 0; i < 2; i++) {
+      await clickAndWaitForPost(page, "find-options");
+      await expect(page.getByTestId("guest-option").first()).toBeVisible();
+    }
+    expect(posted).toEqual([false, false]);
+    await context.clearCookies();
+    await clickAndWaitForPost(page, "find-options");
+    await expect(
+      page.getByRole("alert").filter({ hasText: en.Guest.invalidLinkBody }),
+    ).toBeVisible();
+    await expect(page.getByTestId("guest-option")).toHaveCount(0);
+  });
+});
+
 /** A reconfirmation-pending visit whose guest enrolled an email contact. */
 async function enrolledGuest(household: OpenHousehold) {
   const { db } = household;

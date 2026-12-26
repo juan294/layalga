@@ -295,6 +295,10 @@ describe("invitation persistence", () => {
   });
 
   it("reissues a link through the booked checkout grace without reviving cancelled invitations", async () => {
+    const [today] = await db<{ year: number }[]>`
+      select extract(year from now() at time zone 'UTC')::int as year
+    `;
+    const year = today!.year + 1;
     const [home] = await db<{ id: string }[]>`
       insert into public.homes (name, timezone)
       values (${`Future access ${randomUUID()}`}, 'Europe/Madrid') returning id
@@ -313,17 +317,17 @@ describe("invitation persistence", () => {
         rawMessage: "Visit next season",
         tokenSecret: secret,
         appUrl: "https://example.test",
-        now: new Date("2026-09-05T00:00:00Z"),
+        now: new Date(`${year}-09-05T00:00:00Z`),
       });
       await db`
         insert into public.rooms (home_id, name, beds, guest_label, floor_label,
           sleeping_arrangement, maximum_capacity, inventory_state)
         values (${home!.id}, 'Only room', 2, 'Only room', 'Ground', 'Double bed', 2, 'available')
       `;
-      const clock = new FakeClock(new Date("2026-09-05T00:00:00Z"));
+      const clock = new FakeClock(new Date(`${year}-09-05T00:00:00Z`));
       const hold = await createTemporaryHold(db, clock, {
         invitationId: invitation.invitationId,
-        stay: ["2026-12-10", "2026-12-15"],
+        stay: [`${year}-12-10`, `${year}-12-15`],
         adults: 2,
       });
       await confirmVisit(db, clock, hold.visitId);
@@ -334,35 +338,35 @@ describe("invitation persistence", () => {
         (
           await findInvitationByToken(db, originalToken, secret)
         )?.linkTokenExpiresAt?.toISOString(),
-      ).toBe("2026-12-22T00:00:00.000Z");
+      ).toBe(`${year}-12-22T00:00:00.000Z`);
       await rescheduleVisit(db, clock, {
         visitId: hold.visitId,
-        stay: ["2027-01-10", "2027-01-15"],
+        stay: [`${year + 1}-01-10`, `${year + 1}-01-15`],
       });
       expect(
         (
           await findInvitationByToken(db, originalToken, secret)
         )?.linkTokenExpiresAt?.toISOString(),
-      ).toBe("2027-01-22T00:00:00.000Z");
+      ).toBe(`${year + 1}-01-22T00:00:00.000Z`);
       // A shortened stay does not unexpectedly invalidate the original link.
       await db.begin((transaction) =>
         extendInvitationAccessForStay(
           transaction,
           invitation.invitationId,
-          "2026-12-15",
+          `${year}-12-15`,
         ),
       );
       expect(
         (
           await findInvitationByToken(db, originalToken, secret)
         )?.linkTokenExpiresAt?.toISOString(),
-      ).toBe("2027-01-22T00:00:00.000Z");
+      ).toBe(`${year + 1}-01-22T00:00:00.000Z`);
       await db`update public.invitations set link_token_revoked_at = now() where id = ${invitation.invitationId}`;
       await db.begin((transaction) =>
         extendInvitationAccessForStay(
           transaction,
           invitation.invitationId,
-          "2027-02-15",
+          `${year + 1}-02-15`,
         ),
       );
       expect(await findInvitationByToken(db, originalToken, secret)).toBeNull();
@@ -370,32 +374,37 @@ describe("invitation persistence", () => {
         select link_token_expires_at from public.invitations where id = ${invitation.invitationId}
       `;
       expect(revoked?.link_token_expires_at.toISOString()).toBe(
-        "2027-01-22T00:00:00.000Z",
+        `${year + 1}-01-22T00:00:00.000Z`,
       );
       const link = await reissueInvitationLink(db, invitation.invitationId, {
         tokenSecret: secret,
         appUrl: "https://example.test",
-        now: new Date("2026-09-06T00:00:00Z"),
+        now: new Date(`${year}-09-06T00:00:00Z`),
       });
       const token = new URL(link).pathname.split("/").at(-1)!;
       const found = await findInvitationByToken(db, token, secret);
       expect(found?.linkTokenExpiresAt?.toISOString()).toBe(
-        "2027-01-22T00:00:00.000Z",
+        `${year + 1}-01-22T00:00:00.000Z`,
       );
 
+      await db`update public.invitations set link_token_expires_at = now() - interval '1 second'
+        where id = ${invitation.invitationId}`;
+      expect(await findInvitationByToken(db, token, secret)).toBeNull();
+      await db`update public.invitations set link_token_expires_at = ${`${year + 1}-01-22T00:00:00.000Z`}
+        where id = ${invitation.invitationId}`;
       await db`update public.invitations set status = 'cancelled' where id = ${invitation.invitationId}`;
       await db.begin((transaction) =>
         extendInvitationAccessForStay(
           transaction,
           invitation.invitationId,
-          "2027-03-15",
+          `${year + 1}-03-15`,
         ),
       );
       const [cancelled] = await db<{ link_token_expires_at: Date }[]>`
         select link_token_expires_at from public.invitations where id = ${invitation.invitationId}
       `;
       expect(cancelled?.link_token_expires_at.toISOString()).toBe(
-        "2027-01-22T00:00:00.000Z",
+        `${year + 1}-01-22T00:00:00.000Z`,
       );
       expect(await findInvitationByToken(db, token, secret)).toBeNull();
       await expect(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import type { AppLocale } from "@/i18n/routing";
@@ -18,6 +18,24 @@ import ledger from "./guest-ledger.module.css";
 import styles from "./guest-conversation.module.css";
 
 type Exchange = { question: string; answer: string };
+
+export function latestUsableReply(
+  previous: GuestConversationReply | null,
+  next: GuestConversationReply,
+) {
+  // An Auth outage has no state. An interpreter outage can still supply dates
+  // for the structured search.
+  return next.kind === "unavailable" && !next.criteria ? previous : next;
+}
+
+export function shouldClearDraft(
+  kind: GuestConversationReply["kind"],
+  submittedRevision: number | null,
+  currentRevision: number,
+) {
+  return kind !== "unavailable" && submittedRevision === currentRevision;
+}
+
 export function GuestConversation({
   locale,
   handle,
@@ -30,13 +48,13 @@ export function GuestConversation({
   const t = useTranslations("GuestConversation");
   const requests = useTranslations("StayRequests");
   const account = useTranslations("GuestAccount");
-  const [state, setState] = useState<GuestConversationState>(
-    handle ? { handle } : {},
-  );
   const hydrated = useHydrated();
   const [message, setMessage] = useState("");
+  const editRevision = useRef(0);
   const [turns, setTurns] = useState<Exchange[]>([]);
   const [reply, setReply] = useState<GuestConversationReply | null>(null);
+  const state: GuestConversationState =
+    reply?.state ?? (handle ? { handle } : {});
   const [offered, setOffered] = useState<GuestConversationReply | null>(null);
   const [selection, setSelection] = useState<number | null>(null);
   const [pending, start] = useTransition();
@@ -50,10 +68,14 @@ export function GuestConversation({
   });
   function turn(
     text: string,
-    nextState: GuestConversationState = state,
-    label = text,
+    household?: { handle: string; displayName: string },
   ) {
     if (pending) return;
+    const submittedRevision = household ? null : editRevision.current;
+    const label = household?.displayName ?? text;
+    const nextState = household
+      ? { ...state, handle: household.handle }
+      : state;
     start(async () => {
       try {
         const next = await guestConversationTurn({
@@ -74,14 +96,12 @@ export function GuestConversation({
           });
           setMessage("");
           setTurns([]);
-          setState({});
           setReply(null);
           setOffered(null);
           setSelection(null);
           return;
         }
-        setState(next.state);
-        setReply(next);
+        setReply((previous) => latestUsableReply(previous, next));
         let answer = next.message;
         if (next.kind === "options") {
           setOffered(next);
@@ -106,7 +126,10 @@ export function GuestConversation({
           setSelection(null);
         }
         setTurns((old) => [...old, { question: label, answer }].slice(-8));
-        if (next.kind !== "unavailable") setMessage("");
+        if (
+          shouldClearDraft(next.kind, submittedRevision, editRevision.current)
+        )
+          setMessage("");
       } catch {
         setTurns((old) =>
           [...old, { question: label, answer: t("unavailable") }].slice(-8),
@@ -162,9 +185,7 @@ export function GuestConversation({
               <button
                 type="button"
                 disabled={pending}
-                onClick={() =>
-                  turn("", { ...state, handle: h.handle }, h.displayName)
-                }
+                onClick={() => turn("", h)}
               >
                 {h.displayName}
                 {reply.listings!.some(
@@ -194,10 +215,7 @@ export function GuestConversation({
                 <button
                   type="button"
                   disabled={pending}
-                  onClick={() => {
-                    setSelection(i);
-                    setMessage("");
-                  }}
+                  onClick={() => setSelection(i)}
                 >
                   <strong>
                     {t("option", { n: i + 1 })} ·{" "}
@@ -291,7 +309,10 @@ export function GuestConversation({
             placeholder={t(handle ? "exampleHome" : "example")}
             maxLength={600}
             value={message}
-            onChange={(e) => setMessage(e.target.value)}
+            onChange={(e) => {
+              editRevision.current++;
+              setMessage(e.target.value);
+            }}
             // Text typed before hydration never reaches state, so Ask would stay disabled.
             disabled={!hydrated}
             required

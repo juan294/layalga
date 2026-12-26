@@ -99,6 +99,42 @@ describe("guest room actions", () => {
     ]);
   });
 
+  test("distinguishes an unavailable lookup from a closed invitation", async () => {
+    const form = new FormData();
+    for (const [k, v] of Object.entries({
+      token: "guest-token",
+      locale: "en",
+      from: "2026-09-18",
+      to: "2026-09-20",
+      nights: "2",
+      adults: "2",
+      children: "0",
+      pets: "0",
+    }))
+      form.set(k, v);
+    const read = () => findGuestOptions({ status: "idle", options: [] }, form);
+    mocks.resolveGuestInvitationAuthority.mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    await expect(read()).resolves.toEqual({
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: {
+        from: "2026-09-18",
+        to: "2026-09-20",
+        nights: 2,
+        adults: 2,
+        children: 0,
+        pets: 0,
+      },
+    });
+    mocks.resolveGuestInvitationAuthority.mockResolvedValueOnce(null);
+    await expect(read()).resolves.toMatchObject({ error: "not_found" });
+    form.set("to", "2026-09-18");
+    await expect(read()).resolves.toMatchObject({ error: "invalid" });
+  });
+
   test("includes party counts and returns deterministic guest-safe room choices", async () => {
     const form = new FormData();
     for (const [key, value] of Object.entries({

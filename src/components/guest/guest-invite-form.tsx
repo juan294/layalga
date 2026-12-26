@@ -1,6 +1,12 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import {
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useTranslations } from "next-intl";
 
 import {
@@ -53,33 +59,37 @@ export function GuestInviteForm({
   defaults,
 }: GuestInviteFormProps) {
   const t = useTranslations("Guest");
-  const [optionState, findFormAction, finding] = useActionState(
+  const [nativeResult, findFormAction, nativePending] = useActionState(
     findAction,
     initialOptionState,
   );
+  const [result, setResult] = useState<GuestOptionState>();
+  const [searchPending, startSearch] = useTransition();
+  const optionState = result ?? nativeResult;
+  const finding = nativePending || searchPending;
+  const errorRef = useRef<HTMLParagraphElement>(null);
   const [submitState, submitFormAction, submitting] = useActionState(
     submitAction,
     initialSubmitState,
   );
-  const [criteria, setCriteria] = useState<GuestSearchCriteria>({
-    from: defaults.from,
-    to: defaults.to,
-    nights: defaults.nights,
-    adults: defaults.adults,
-    children: defaults.children,
-    pets: defaults.pets,
-  });
-  const searchDirty =
-    optionState.status === "success" &&
-    Boolean(
-      optionState.criteria &&
-      guestSearchIsStale(optionState.criteria, criteria),
-    );
+  const [criteria, setCriteria] = useState<GuestSearchCriteria>(
+    nativeResult.criteria ?? {
+      from: defaults.from,
+      to: defaults.to,
+      nights: defaults.nights,
+      adults: defaults.adults,
+      children: defaults.children,
+      pets: defaults.pets,
+    },
+  );
+  const searchDirty = Boolean(
+    optionState.criteria && guestSearchIsStale(optionState.criteria, criteria),
+  );
   const optionsVisible =
     optionState.status === "success" && !searchDirty && !finding;
   const optionsHeadingRef = useRef<HTMLHeadingElement>(null);
   const searchFormRef = useRef<HTMLFormElement>(null);
-  const optionsWereVisible = useRef(optionsVisible);
+  const optionsWereVisible = useRef(false);
   const changeText =
     (field: "from" | "to") => (event: React.ChangeEvent<HTMLInputElement>) =>
       setCriteria((current) => ({ ...current, [field]: event.target.value }));
@@ -102,13 +112,38 @@ export function GuestInviteForm({
     optionsWereVisible.current = optionsVisible;
   }, [optionsVisible]);
 
+  useEffect(() => {
+    if (!finding && optionState.status === "error") errorRef.current?.focus();
+  }, [finding, optionState]);
+
   return (
     <div className={styles.formStack}>
       <GuestWebMcpRegistration
-        options={optionsVisible ? optionState.options : []}
+        options={
+          optionsVisible ? optionState.options : initialOptionState.options
+        }
       />
       <form
         action={findFormAction}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (finding) return;
+          // After a native POST, React stores the old result in hidden action fields.
+          const data = new FormData(event.currentTarget);
+          for (const key of [...data.keys()]) {
+            if (key.startsWith("$ACTION_")) data.delete(key);
+          }
+          startSearch(async () => {
+            try {
+              const next = await findAction(initialOptionState, data);
+              setResult(
+                next.error === "invalid" ? { ...next, criteria } : next,
+              );
+            } catch {
+              setResult({ status: "error", options: [], error: "unavailable" });
+            }
+          });
+        }}
         className={styles.ruledForm}
         data-hydrated="false"
         data-webmcp-guest-search
@@ -192,19 +227,21 @@ export function GuestInviteForm({
         </button>
       </form>
 
-      {optionState.status === "error" ? (
-        <p className={styles.notice} role="alert">
+      {!finding && !searchDirty && optionState.status === "error" ? (
+        <p className={styles.notice} ref={errorRef} tabIndex={-1} role="alert">
           {t(
             optionState.error === "none"
               ? "noOptions"
               : optionState.error === "not_found"
                 ? "invalidLinkBody"
-                : "optionsError",
+                : optionState.error === "unavailable"
+                  ? "optionsUnavailable"
+                  : "optionsError",
           )}
         </p>
       ) : null}
 
-      {searchDirty ? (
+      {!finding && searchDirty ? (
         <p className={styles.notice} role="status">
           {t("optionsStale")}
         </p>

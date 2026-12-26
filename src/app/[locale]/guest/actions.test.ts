@@ -56,6 +56,44 @@ describe("guest session actions", () => {
     });
   });
 
+  it("keeps unavailable identity and data reads distinct from invalid criteria", async () => {
+    const read = () =>
+      findGuestOptionsSession({ status: "idle", options: [] }, optionForm());
+    mocks.getCurrentGuestInvitation.mockRejectedValueOnce(new Error("offline"));
+    await expect(read()).resolves.toEqual({
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: {
+        from: "2026-09-18",
+        to: "2026-09-20",
+        nights: 2,
+        adults: 2,
+        children: 1,
+        pets: 0,
+      },
+    });
+    mocks.findGuestOptionsForAuthority.mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    await expect(read()).resolves.toEqual({
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: {
+        from: "2026-09-18",
+        to: "2026-09-20",
+        nights: 2,
+        adults: 2,
+        children: 1,
+        pets: 0,
+      },
+    });
+    await expect(
+      findGuestOptionsSession({ status: "idle", options: [] }, new FormData()),
+    ).resolves.toMatchObject({ error: "invalid" });
+  });
+
   it("finds options with authority derived from the guest session", async () => {
     mocks.findGuestOptionsForAuthority.mockResolvedValue({
       status: "success",

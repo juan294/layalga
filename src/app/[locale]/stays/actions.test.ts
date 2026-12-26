@@ -1,16 +1,19 @@
+import { AuthApiError } from "@supabase/supabase-js";
 import { beforeEach, expect, it, vi } from "vitest";
 import { guestConversationTurn } from "./conversation-actions";
-import { lookupHouseholds, lookupStays } from "./actions";
+import { hasStaySession, lookupHouseholds, lookupStays } from "./actions";
 
-// Keep the public actions, domain validation and listing lookup real. Substitute
-// only the database boundary to count reads and simulate a transient outage.
-const { sql, getUser } = vi.hoisted(() => ({ sql: vi.fn(), getUser: vi.fn() }));
+// Exercise the real actions and authorization rules with controlled Auth and SQL responses.
+const { sql, getUser } = vi.hoisted(() => ({
+  sql: Object.assign(vi.fn(), { begin: vi.fn() }),
+  getUser: vi.fn(),
+}));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () =>
     (await import("@/test-support/web-session")).webSession(getUser),
 }));
 const verified = {
-  id: "guest",
+  id: "0fcc5db4-fa07-4717-8861-3a4b20659cc4",
   email: "guest@example.invalid",
   email_confirmed_at: "2030-01-01",
   identities: [{ provider: "google" }],
@@ -32,8 +35,9 @@ const valid = {
 const invalid = { status: "invalid", options: [], truncated: false };
 
 beforeEach(() => {
-  getUser.mockResolvedValue({ data: { user: verified } });
+  getUser.mockReset().mockResolvedValue({ data: { user: verified } });
   sql.mockReset().mockResolvedValue([]);
+  sql.begin.mockReset().mockImplementation((read) => read(sql));
 });
 
 it.each([
@@ -163,4 +167,69 @@ it("returns retryable failures when the session cannot be verified", async () =>
     }),
   ).toMatchObject({ kind: "unavailable", state: {} });
   expect(sql).not.toHaveBeenCalled();
+});
+
+const question = { locale: "en", message: "Did the hosts confirm?" };
+const busy = {
+  data: { user: null },
+  error: new AuthApiError("busy", 429, "over_request_rate_limit"),
+};
+
+it("keeps the existing signed-in check for structured search", async () => {
+  getUser.mockResolvedValueOnce(busy);
+  expect(await hasStaySession()).toBe(false);
+  expect(await hasStaySession()).toBe(true);
+});
+
+it.each([1, 2])(
+  "keeps a conversation retryable on Auth 429 at check %i",
+  async (check) => {
+    if (check === 2)
+      getUser.mockResolvedValueOnce({ data: { user: verified } });
+    getUser.mockResolvedValueOnce(busy);
+    expect(await guestConversationTurn(question)).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(getUser).toHaveBeenCalledTimes(check);
+    expect(sql.begin).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  {
+    data: { user: null },
+    error: new AuthApiError("gone", 403, "session_not_found"),
+  },
+  {
+    data: { user: { ...verified, id: "abc1dbd0-5ef6-4643-8498-df161029f076" } },
+  },
+  { data: { user: { ...verified, email_confirmed_at: null } } },
+])(
+  "refuses private receipts when the verified requester changes or disappears",
+  async (second) => {
+    getUser
+      .mockResolvedValueOnce({ data: { user: verified } })
+      .mockResolvedValueOnce(second);
+    expect(await guestConversationTurn(question)).toMatchObject({
+      kind: "sign_in",
+    });
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect(sql.begin).not.toHaveBeenCalled();
+  },
+);
+
+it("reads private receipts only after rechecking the same requester", async () => {
+  expect(
+    await guestConversationTurn({ ...question, userId: verified.id }),
+  ).toMatchObject({
+    kind: "clarify",
+  });
+  expect(sql.begin).not.toHaveBeenCalled();
+  getUser.mockClear();
+  expect(await guestConversationTurn(question)).toMatchObject({
+    kind: "status",
+    receipts: [],
+  });
+  expect(getUser).toHaveBeenCalledTimes(2);
+  expect(sql.begin).toHaveBeenCalledOnce();
 });

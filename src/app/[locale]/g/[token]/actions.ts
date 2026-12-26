@@ -6,6 +6,7 @@ import { cancellationReviewInput } from "@/core/booking/cancellation-input";
 
 import {
   guestChangeMessage,
+  guestSearchCriteria,
   type GuestChangeState,
   guestSubmitFormValue,
   guestTokenOptionInput,
@@ -56,7 +57,12 @@ export async function findGuestOptions(
     return await findGuestOptionsForAuthority(authority, parsed.data);
   } catch (error) {
     reportActionError("guest_options_failed", error);
-    return { status: "error", options: [], error: "invalid" };
+    return {
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: guestSearchCriteria(parsed.data),
+    };
   }
 }
 

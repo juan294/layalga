@@ -2,6 +2,8 @@
 
 ## Repository orientation
 
+For local stacks and test services follow [the resource lifecycle](docs/development/resource-lifecycle.md).
+
 The [documentation index](docs/README.md) separates current guides from dated
 research and release history. The hackathon submission material is archived in
 `docs/archive/hackathon/`; it describes the demo as of 2026-10-14, not current

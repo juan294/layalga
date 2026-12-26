@@ -6,6 +6,7 @@ import { cancellationReviewInput } from "@/core/booking/cancellation-input";
 
 import {
   guestChangeMessage,
+  guestSearchCriteria,
   type GuestChangeState,
   guestSessionOptionInput,
   guestSessionSubmitInput,
@@ -42,11 +43,6 @@ export async function findGuestOptionsSession(
   _previous: GuestOptionState,
   formData: FormData,
 ): Promise<GuestOptionState> {
-  const session = await getCurrentGuestInvitation();
-  if (!session) {
-    return { status: "error", options: [], error: "not_found" };
-  }
-
   const parsed = guestSessionOptionInput.safeParse(
     Object.fromEntries(formData),
   );
@@ -55,13 +51,22 @@ export async function findGuestOptionsSession(
   }
 
   try {
+    const session = await getCurrentGuestInvitation();
+    if (!session) {
+      return { status: "error", options: [], error: "not_found" };
+    }
     return await findGuestOptionsForAuthority(
       authorityForSession(session),
       parsed.data,
     );
   } catch (error) {
     reportActionError("guest_options_failed", error);
-    return { status: "error", options: [], error: "invalid" };
+    return {
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: guestSearchCriteria(parsed.data),
+    };
   }
 }
 

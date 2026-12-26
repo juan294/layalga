@@ -1,3 +1,4 @@
+import { guestSearchCriteria } from "./guest-action-input";
 import { withdrawInvitation, type CancellationInput } from "./cancellation";
 import { requestsCancellationReview } from "./cancellation-intent";
 import { getAgentClient } from "@/agent/client";
@@ -34,7 +35,7 @@ export interface GuestOptionState {
   status: "idle" | "success" | "error";
   options: GuestOption[];
   criteria?: GuestSearchCriteria;
-  error?: "invalid" | "not_found" | "none";
+  error?: "invalid" | "not_found" | "none" | "unavailable";
 }
 
 export interface GuestSubmitState {
@@ -107,20 +108,10 @@ export async function findGuestOptionsForAuthority(
     if (options.length >= MAX_VISIT_OPTIONS) break;
   }
 
+  const criteria = guestSearchCriteria(input);
   return options.length > 0
-    ? {
-        status: "success",
-        options,
-        criteria: {
-          from: input.from,
-          to: input.to,
-          nights: input.nights,
-          adults: input.adults,
-          children: input.children,
-          pets: input.pets,
-        },
-      }
-    : { status: "error", options: [], error: "none" };
+    ? { status: "success", options, criteria }
+    : { status: "error", options, criteria, error: "none" };
 }
 
 export async function submitGuestVisitForAuthority(

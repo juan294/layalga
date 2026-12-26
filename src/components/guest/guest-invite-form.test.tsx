@@ -82,6 +82,8 @@ describe("guest invitation form", () => {
     expect(html).toContain('name="token"');
     expect(html).toContain('value="private-token"');
     expect(html).toContain("Find dates");
+    expect(html).not.toContain("recommendedRoomIds");
+    expect(html).not.toContain('name="options"');
     expect(html).not.toContain('data-testid="guest-submit-form"');
   });
 
