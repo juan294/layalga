@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   withdraw: vi.fn(),
+  check: vi.fn(),
   invitation: vi.fn(),
   session: vi.fn(),
   user: vi.fn(),
@@ -13,9 +14,13 @@ const mocks = vi.hoisted(() => ({
   }),
 }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => ({ value: "private-email-session" }) }),
+}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/core/booking/cancellation", () => ({
   withdrawInvitation: mocks.withdraw,
+  checkGuestCancellation: mocks.check,
 }));
 vi.mock("@/core/db/client", () => ({
   getDatabaseConnection: () => ({ db: {}, sql: mocks.sql }),
@@ -23,6 +28,11 @@ vi.mock("@/core/db/client", () => ({
 }));
 vi.mock("@/core/booking/guest-invitation", () => ({
   loadGuestInvitation: mocks.invitation,
+  resolveGuestInvitationAuthority: mocks.invitation,
+}));
+vi.mock("@/core/notifications/guest-contact", async (original) => ({
+  ...(await original<typeof import("@/core/notifications/guest-contact")>()),
+  resolveGuestReturnCapability: mocks.session,
 }));
 vi.mock("@/lib/auth/current-guest", () => ({
   getCurrentGuestInvitation: mocks.session,
@@ -58,6 +68,9 @@ function form() {
     confirmed: "yes",
     expectedVisitId: visitId,
     expectedStay: "2026-10-02|2026-10-04",
+    expectedHomeId: homeId,
+    expectedInvitationId: invitationId,
+    expectedPartyId: partyId,
     homeId: "forged",
     partyId: "forged",
   }))
@@ -66,6 +79,8 @@ function form() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.withdraw.mockResolvedValue("committed");
+  mocks.check.mockResolvedValue(false);
   mocks.invitation.mockResolvedValue({ id: invitationId, homeId, partyId });
   mocks.session.mockResolvedValue({ invitationId, homeId, partyId });
   mocks.user.mockResolvedValue({
@@ -83,6 +98,96 @@ beforeEach(() => {
 });
 
 describe("explicit cancellation authorities", () => {
+  it.each([
+    "legacy",
+    "switched",
+    "malformed",
+    "partial",
+    "duplicate",
+    "other party",
+    "other home",
+  ] as const)(
+    "requires a fresh review for a %s guest session",
+    async (reason) => {
+      const data = form();
+      data.set("expectedVisitId", "");
+      data.set("expectedStay", "");
+      if (reason === "legacy") {
+        data.delete("expectedHomeId");
+        data.delete("expectedInvitationId");
+        data.delete("expectedPartyId");
+      } else if (reason === "switched") {
+        mocks.session.mockResolvedValue({
+          homeId,
+          invitationId: visitId,
+          partyId,
+        });
+      } else if (reason === "partial") data.delete("expectedPartyId");
+      else if (reason === "duplicate") data.append("expectedHomeId", homeId);
+      else if (reason === "other party") data.set("expectedPartyId", hostId);
+      else if (reason === "other home") data.set("expectedHomeId", hostId);
+      else data.set("attempt", "short");
+      await expect(cancelGuestSession(data)).rejects.toMatchObject({
+        digest: "NEXT_REDIRECT;test",
+      });
+      expect(mocks.withdraw).not.toHaveBeenCalled();
+      expect(mocks.redirect).toHaveBeenCalledWith(
+        "/en/guest?cancel=changed#cancel-request",
+      );
+    },
+  );
+  it.each([cancelGuest, cancelGuestSession])(
+    "checks only the original proof and never repeats the cancellation",
+    async (action) => {
+      const data = form();
+      data.set("checkResult", "1");
+      data.set("attempt", "1".repeat(64));
+      await expect(action(data)).resolves.toBeUndefined();
+      expect(mocks.check).toHaveBeenCalledTimes(1);
+      mocks.check.mockResolvedValue(true);
+      await expect(action(data)).rejects.toMatchObject({
+        digest: "NEXT_REDIRECT;test",
+      });
+      expect(mocks.redirect).toHaveBeenCalledWith("/en/cancellation-complete");
+      data.delete("attempt");
+      await expect(action(data)).resolves.toBeUndefined();
+      expect(mocks.check).toHaveBeenCalledTimes(2);
+      expect(mocks.withdraw).not.toHaveBeenCalled();
+      expect(mocks.session).not.toHaveBeenCalled();
+      expect(mocks.invitation).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["noop", "denied"])(
+    "never acknowledges a %s cancellation",
+    async (outcome) => {
+      mocks.withdraw.mockResolvedValue(outcome);
+      await expect(cancelGuest(form())).rejects.toMatchObject({
+        digest: "NEXT_REDIRECT;test",
+      });
+      expect(mocks.redirect).not.toHaveBeenCalledWith(
+        "/en/cancellation-complete",
+      );
+    },
+  );
+  it("allows an older token form only through the live token's verified invitation", async () => {
+    const data = form();
+    data.delete("expectedHomeId");
+    data.delete("expectedInvitationId");
+    data.delete("expectedPartyId");
+    await expect(cancelGuest(data)).rejects.toMatchObject({
+      digest: "NEXT_REDIRECT;test",
+    });
+    expect(mocks.redirect).toHaveBeenCalledWith("/en/cancellation-complete");
+    expect(mocks.withdraw).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        homeId,
+        invitationId,
+        access: { kind: "token", value: "private" },
+      }),
+      {},
+    );
+  });
   it.each([
     [cancelGuest, "/en/g/private?cancel=changed#cancel-request"],
     [cancelGuestSession, "/en/guest?cancel=changed#cancel-request"],

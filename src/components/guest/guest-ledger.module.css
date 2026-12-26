@@ -84,6 +84,10 @@
   max-width: 42rem;
 }
 
+fieldset:disabled .keepPlans {
+  display: none;
+}
+
 .formStack,
 .actionStack {
   display: grid;

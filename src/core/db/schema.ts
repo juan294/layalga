@@ -648,6 +648,11 @@ export const guestContacts = pgTable("guest_contacts", {
   generation: integer("generation").notNull().default(1),
   consent: boolean("consent").notNull().default(false),
   verifiedAt: timestamp("verified_at", { withTimezone: true, mode: "date" }),
+  verificationAttemptHash: text("verification_attempt_hash"),
+  verifiedReturnExpiresAt: timestamp("verified_return_expires_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
   requestedAt: timestamp("requested_at", {
     withTimezone: true,
     mode: "date",

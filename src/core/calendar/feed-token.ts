@@ -1,6 +1,7 @@
 import "@/core/server-only";
 
 import { createHmac, randomBytes } from "node:crypto";
+import { isAttempt } from "@/core/action-attempt";
 
 const TOKEN_DOMAIN = "calendar-feed:v1";
 
@@ -22,9 +23,23 @@ export function hashCalendarFeedToken(
 
 export function issueCalendarFeedToken(
   secret: string,
+  context?: { homeId: string; hostId: string; attempt: string },
 ): IssuedCalendarFeedToken {
   validateSecret(secret);
-  const token = randomBytes(32).toString("base64url");
+  if (context && !isAttempt(context.attempt))
+    throw new RangeError("Invalid calendar attempt");
+  const token = context
+    ? createHmac("sha256", secret)
+        .update(
+          JSON.stringify([
+            "calendar-feed-issue:v1",
+            context.homeId,
+            context.hostId,
+            context.attempt,
+          ]),
+        )
+        .digest("base64url")
+    : randomBytes(32).toString("base64url");
   return { token, tokenHash: hashCalendarFeedToken(token, secret) };
 }
 

@@ -13,6 +13,7 @@ const test = householdTest.extend<{ vegaToken: string }>({
 });
 
 test.setTimeout(90_000);
+test.use({ trace: "off" });
 
 test("search sends only current criteria and keeps them when disconnected", async ({
   page,

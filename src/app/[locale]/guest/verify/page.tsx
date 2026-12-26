@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import type { Metadata } from "next";
 import { getTranslations, setRequestLocale } from "next-intl/server";
 import { SystemClock } from "@/core/clock";
 import { getDatabaseConnection } from "@/core/db/client";
 import { inspectGuestVerification } from "@/core/notifications/guest-contact";
+import { OneTimeForm } from "@/components/one-time-form";
 import { GuestActionButton } from "@/components/guest/guest-action-button";
 import styles from "@/components/guest/guest-ledger.module.css";
 import { confirmGuestEmail } from "../email-actions";
@@ -47,7 +49,11 @@ export default async function VerifyGuestEmailPage({
             {t(review ? "verifyBody" : "invalidLinkBody")}
           </p>
           {review ? (
-            <form action={confirmGuestEmail.bind(null, locale)}>
+            <OneTimeForm
+              key={createHash("sha256").update(capability).digest("hex")}
+              target="verify"
+              action={confirmGuestEmail.bind(null, locale)}
+            >
               <input type="hidden" name="capability" value={capability} />
               <GuestActionButton
                 className={styles.primaryButton}
@@ -55,7 +61,7 @@ export default async function VerifyGuestEmailPage({
                 pendingLabel={t("pending")}
                 testId="guest-email-verify"
               />
-            </form>
+            </OneTimeForm>
           ) : (
             <a className={styles.secondaryButton} href={`/${locale}/visits`}>
               {t("openAccount")}

@@ -161,6 +161,37 @@ describe("guest email actions", () => {
     );
     expect(mocks.session).not.toHaveBeenCalled();
   });
+  it("rejects malformed attempts before reading or setting a cookie", async () => {
+    const form = new FormData();
+    form.set("capability", "verification");
+    form.set("attempt", "short");
+    await expect(confirmGuestEmail("es", form)).rejects.toThrow(
+      "redirect:/es/guest/verify?invalid=1",
+    );
+    expect(mocks.verify).not.toHaveBeenCalled();
+    expect(mocks.session).not.toHaveBeenCalled();
+  });
+  it("keeps the form open after a failed cookie exchange or a check that has no match", async () => {
+    const form = new FormData();
+    form.set("capability", "verification");
+    const attempt = "ab".repeat(32);
+    form.set("attempt", attempt);
+    mocks.verify
+      .mockResolvedValueOnce({ capability: "same-return", locale: "en" })
+      .mockResolvedValueOnce(null);
+    mocks.session.mockResolvedValueOnce(null);
+    await expect(confirmGuestEmail("en", form)).resolves.toBeUndefined();
+    form.set("checkResult", "1");
+    await expect(confirmGuestEmail("en", form)).resolves.toBeUndefined();
+    expect(mocks.verify).toHaveBeenLastCalledWith(
+      "db",
+      "verification",
+      expect.anything(),
+      undefined,
+      { mode: "check", attempt },
+    );
+    expect(mocks.session).toHaveBeenCalledTimes(1);
+  });
   it("POST verification establishes a session and never reconfirms a booking", async () => {
     mocks.verify.mockResolvedValue({
       capability: "return-capability",

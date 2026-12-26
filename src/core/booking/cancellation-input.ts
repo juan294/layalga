@@ -24,3 +24,27 @@ export function cancellationReviewInput(formData: FormData) {
       : null,
   };
 }
+
+/** Untrusted selectors only. An absent binding is distinct from a broken one. */
+export function guestCancellationTarget(formData: FormData) {
+  const keys = [
+    "expectedHomeId",
+    "expectedInvitationId",
+    "expectedPartyId",
+  ] as const;
+  if (keys.every((key) => !formData.has(key))) return undefined;
+  if (keys.some((key) => formData.getAll(key).length !== 1)) return null;
+  const parsed = z
+    .object({
+      expectedHomeId: z.uuid(),
+      expectedInvitationId: z.uuid(),
+      expectedPartyId: z.uuid(),
+    })
+    .safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return null;
+  return {
+    homeId: parsed.data.expectedHomeId,
+    invitationId: parsed.data.expectedInvitationId,
+    partyId: parsed.data.expectedPartyId,
+  };
+}

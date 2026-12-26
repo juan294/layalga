@@ -1,4 +1,8 @@
 import {
+  issueCalendarFeedAction,
+  revokeCalendarFeedAction,
+} from "@/app/[locale]/(host)/calendar-actions";
+import {
   applyRoomProposalAction,
   cancelPrivateBlockAction,
   createPrivateBlockAction,
@@ -28,10 +32,12 @@ import styles from "./room-ledger.module.css";
 export function RoomLedger({
   locale,
   data,
+  feedOwner,
   labels,
 }: {
   locale: "en" | "es";
   data: HostRoomLedgerData;
+  feedOwner: { id: string; homeId: string; timeZone: string };
   labels: RoomLedgerLabels;
 }) {
   const manageableRooms = data.rooms.filter(isManageableRoom);
@@ -306,7 +312,14 @@ export function RoomLedger({
         )}
       </section>
 
-      <CalendarFeedControls feeds={data.feeds} locale={locale} />
+      <CalendarFeedControls
+        key={`${feedOwner.homeId}:${feedOwner.id}`}
+        timeZone={feedOwner.timeZone}
+        issue={issueCalendarFeedAction.bind(null, feedOwner)}
+        revokeAction={revokeCalendarFeedAction.bind(null, feedOwner)}
+        feeds={data.feeds}
+        locale={locale}
+      />
     </div>
   );
 }

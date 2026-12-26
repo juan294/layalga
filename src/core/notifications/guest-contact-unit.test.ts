@@ -56,7 +56,7 @@ function fakeDatabase(options: {
     if (query.includes("from public.guest_contacts contact")) {
       return options.contact ? [options.contact] : [];
     }
-    if (query.includes("select * from public.guest_contacts where invitation_id")) {
+    if (query.includes("from public.guest_contacts where invitation_id")) {
       return options.contact ? [options.contact] : [];
     }
     if (query.includes("status='failed'")) {

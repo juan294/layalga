@@ -52,6 +52,16 @@ export function ActionRecovery({ pending, uncertain, ...props }: Recovery) {
   return uncertain ? <CheckFirst {...props} waiting={false} /> : null;
 }
 
+export function submittedFields(event: FormEvent<HTMLFormElement>) {
+  const data = new FormData(
+    event.currentTarget,
+    (event.nativeEvent as SubmitEvent).submitter,
+  );
+  for (const name of [...data.keys()])
+    if (name.startsWith("$ACTION_")) data.delete(name);
+  return data;
+}
+
 /** Intercept hydrated submits only. Preserve the native action and all unsent fields. */
 function useSubmission(
   run: (data: FormData) => Promise<void>,
@@ -64,12 +74,7 @@ function useSubmission(
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || busy.current || (uncertain && checkBeforeRetry)) return;
-    const data = new FormData(
-      event.currentTarget,
-      (event.nativeEvent as SubmitEvent).submitter,
-    );
-    for (const name of [...data.keys()])
-      if (name.startsWith("$ACTION_")) data.delete(name);
+    const data = submittedFields(event);
     busy.current = true;
     setUncertain(false);
     start(async () => {
@@ -106,9 +111,9 @@ export function useRecoverableAction<S>(
   return { state, formProps: { action: dispatch, onSubmit }, ...status };
 }
 
-const Pending = createContext(false);
+export const ActionPending = createContext(false);
 export function useRecoverablePending() {
-  return useContext(Pending);
+  return useContext(ActionPending);
 }
 export function RecoverableForm({
   action,
@@ -127,14 +132,14 @@ export function RecoverableForm({
   });
   return (
     <form {...rest} action={action} onSubmit={onSubmit} aria-busy={pending}>
-      <Pending.Provider value={pending}>
+      <ActionPending.Provider value={pending}>
         <fieldset
           style={{ display: "contents" }}
           disabled={pending || (checkBeforeRetry && uncertain)}
         >
           {children}
         </fieldset>
-      </Pending.Provider>
+      </ActionPending.Provider>
       <ActionRecovery
         pending={pending}
         uncertain={uncertain}

@@ -239,6 +239,12 @@
       "noProposals": "No room proposals need review.",
       "feedsTitle": "Family calendar feeds",
       "feedsHelp": "Create separate revocable subscription links for your devices and family calendar.",
+      "feedReference": "Created {created} · Ref. {reference}",
+      "feedAccountChanged": "Your account changed. Check active feeds before creating another.",
+      "reloadRooms": "Reload Rooms",
+      "feedRecovery": "If you lose a link, check the active feeds. Revoke the matching feed before creating a replacement.",
+      "feedRevoked": "Feed revoked.",
+      "revokeUnconfirmed": "We could not confirm the revocation. Check the active feeds before trying again.",
       "feedLabel": "Feed label",
       "issueFeed": "Create feed",
       "working": "Working…",
@@ -620,6 +626,16 @@
       "guestReconfirmationSent": "The guest received the reconfirmation request.",
       "escalationSent": "Both hosts received the escalation."
     }
+  },
+  "Recovery": {
+    "check": "Check result",
+    "checking": "Checking…",
+    "unknown": "We could not confirm the result. Check before trying again.",
+    "calendar": "Keep this page open to recover the same link. If you leave, check active calendars before creating another.",
+    "verify": "You can check here for 15 minutes. If you lose this page, check email preferences through your original invitation or My visits, or ask your host.",
+    "cancel": "You can check here for 15 minutes. An invalid link does not confirm cancellation. Check My visits or ask your host.",
+    "rooms": "Open Rooms in a new tab",
+    "visits": "Open My visits in a new tab"
   },
   "Connection": {
     "offline": "Connection lost. Keep this page open. Check any recent change before sending it again.",

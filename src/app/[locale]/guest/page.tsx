@@ -68,6 +68,11 @@ export default async function GuestSessionPage({
           <CancellationReview
             locale={locale}
             action={cancelGuestSession}
+            guestTarget={{
+              homeId: invitation.homeId,
+              invitationId: invitation.id,
+              partyId: invitation.partyId,
+            }}
             visit={
               invitation.visit?.status === "cancelled" ? null : invitation.visit
             }

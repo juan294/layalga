@@ -15,6 +15,7 @@ import { test, type OpenHousehold } from "./helpers/household";
 
 test.setTimeout(90_000);
 test.use({
+  trace: "off",
   householdOptions: {
     rooms: [],
     parties: [{ familyName: "Email Guest Family" }],
@@ -220,6 +221,128 @@ for (const [locale, device] of [
     await img.evaluate((node: HTMLImageElement) => node.decode());
   });
 }
+
+for (const committed of [false, true]) {
+  test(`verification recovery checks a ${committed ? "committed" : "disconnected"} request without submitting again`, async ({
+    household,
+    page,
+    context,
+    playwright,
+  }) => {
+    const g = await enrolledGuest(household);
+    const path = `/en/guest/verify?capability=${encodeURIComponent(g.verification)}`;
+    const verified = async () =>
+      (
+        await g.db`select verified_at is not null as done from guest_contacts where invitation_id=${g.invitationId}`
+      )[0]?.done;
+    await page.goto(path);
+    const button = page.getByTestId("guest-email-verify");
+    await expect(button).toHaveAttribute("data-hydrated", "true");
+    let posts = 0;
+    let committedBeforeDrop = false;
+    page.on("request", (r) => {
+      if (r.method() === "POST") posts++;
+    });
+    if (committed) {
+      await page.route(
+        "**/guest/verify?*",
+        async (route) => {
+          // Do not let the isolated response's Set-Cookie reach this browser.
+          const isolated = await playwright.request.newContext();
+          try {
+            const result = await isolated.fetch(route.request(), {
+              maxRedirects: 0,
+            });
+            expect(result.headers()["x-action-redirect"]).toContain(
+              "/guest?email=enabled",
+            );
+            committedBeforeDrop = await verified();
+          } finally {
+            await isolated.dispose();
+            await route.abort("connectionreset");
+          }
+        },
+        { times: 1 },
+      );
+    } else await context.setOffline(true);
+    await button.click();
+    const check = page.getByTestId("check-result");
+    await expect(check).toBeVisible({ timeout: 10000 });
+    expect(committedBeforeDrop).toBe(committed);
+    await expect(button).toBeDisabled();
+    await context.setOffline(false);
+    await expect(page.getByTestId("connection-notice")).toBeEmpty();
+    expect(await verified()).toBe(committed);
+    expect(posts).toBe(1);
+    const other = await context.newPage();
+    await other.goto("/en/guest");
+    await expect(other).toHaveURL(/\/en\/sign-in/);
+    await other.goto(path);
+    await expect(other.getByTestId("guest-email-verification")).toHaveAttribute(
+      "data-valid",
+      String(!committed),
+    );
+    await expect(other.getByTestId("check-result")).toHaveCount(0);
+    await other.close();
+    await check.click();
+    if (committed) {
+      await expect(page).toHaveURL(/\/en\/guest\?email=enabled/);
+      await expect(page.getByTestId("guest-status")).toHaveAttribute(
+        "data-status",
+        "reconfirm_pending",
+      );
+    } else {
+      await expect(
+        page.getByTestId("guest-email-verification").getByRole("alert"),
+      ).toContainText("could not confirm");
+      await page.reload();
+      await expect(
+        page.getByTestId("guest-email-verification"),
+      ).toHaveAttribute("data-valid", "true");
+      await expect(check).toHaveCount(0);
+    }
+    expect(posts).toBe(2);
+    expect(await verified()).toBe(committed);
+    expect(
+      await g.db`select id from guest_email_outbox where home_id=${household.homeId}`,
+    ).toHaveLength(1);
+  });
+}
+
+test("a delayed verification keeps its original submit until the reply arrives", async ({
+  household,
+  page,
+}) => {
+  const g = await enrolledGuest(household);
+  await page.goto(
+    `/en/guest/verify?capability=${encodeURIComponent(g.verification)}`,
+  );
+  const button = page.getByTestId("guest-email-verify");
+  await expect(button).toHaveAttribute("data-hydrated", "true");
+  let posts = 0;
+  const held = Promise.withResolvers<void>();
+  await page.route("**/guest/verify?*", async (route) => {
+    posts++;
+    await held.promise;
+    await route.continue();
+  });
+  try {
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect(
+      page.getByText("Still waiting.", { exact: false }),
+    ).toBeVisible({ timeout: 15000 });
+    await page
+      .getByTestId("guest-email-verification")
+      .locator("form")
+      .evaluate((f) => (f as HTMLFormElement).requestSubmit());
+    expect(posts).toBe(1);
+  } finally {
+    held.resolve();
+  }
+  await expect(page).toHaveURL(/\/en\/guest\?email=enabled/);
+  expect(posts).toBe(1);
+});
 
 test("email verification GET is read-only; explicit POST returns to the real visit for reconfirmation and cancellation", async ({
   household,

@@ -1,8 +1,8 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { CancellationChangedError } from "@/core/booking/cancellation-error";
-import { cancellationReviewInput } from "@/core/booking/cancellation-input";
+import { cookies } from "next/headers";
+import { GUEST_EMAIL_COOKIE } from "@/lib/auth/guest-email-cookie";
 
 import {
   guestChangeMessage,
@@ -172,20 +172,13 @@ function authorityForSession(session: GuestInvitationRecord) {
 
 export async function cancelGuestSession(formData: FormData): Promise<void> {
   const locale = formData.get("locale") === "es" ? "es" : "en";
-  const session = await getCurrentGuestInvitation();
-  if (!session) return;
-  const invitation = await loadGuestInvitation(
-    { invitationId: session.invitationId },
-    locale,
-  );
-  if (!invitation) return;
-  const review = cancellationReviewInput(formData);
-  try {
-    await cancelGuestInvitationCore(invitation, review);
-  } catch (error) {
-    if (error instanceof CancellationChangedError)
-      redirect(`/${locale}/guest?cancel=changed#cancel-request`);
-    throw error;
-  }
-  redirect(`/${locale}/cancellation-complete`);
+  const value = (await cookies()).get(GUEST_EMAIL_COOKIE)?.value ?? "";
+  const result = await cancelGuestInvitationCore(formData, {
+    kind: "session",
+    value,
+  });
+  if (result === "unconfirmed") return;
+  if (result === "committed" || result === "confirmed")
+    redirect(`/${locale}/cancellation-complete`);
+  redirect(`/${locale}/guest?cancel=changed#cancel-request`);
 }

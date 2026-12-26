@@ -54,6 +54,7 @@ export default async function HostRoomsPage({
       <h1 style={pageHeadingStyle}>{t("rooms.title")}</h1>
       <div style={{ ...panelStyle, marginTop: "1.25rem" }}>
         <RoomLedger
+          feedOwner={{ id: host.id, homeId: host.homeId, timeZone }}
           data={roomData}
           labels={roomLedgerLabels(t)}
           locale={safeLocale}

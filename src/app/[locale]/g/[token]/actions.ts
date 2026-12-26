@@ -1,8 +1,6 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { CancellationChangedError } from "@/core/booking/cancellation-error";
-import { cancellationReviewInput } from "@/core/booking/cancellation-input";
 
 import {
   guestChangeMessage,
@@ -142,16 +140,15 @@ export async function reconfirmGuest(formData: FormData): Promise<void> {
 
 export async function cancelGuest(formData: FormData): Promise<void> {
   const locale = formData.get("locale") === "es" ? "es" : "en";
-  const token = String(formData.get("token") ?? "");
-  const invitation = await loadGuestInvitation({ token }, locale);
-  if (!invitation) return;
-  const review = cancellationReviewInput(formData);
-  try {
-    await cancelGuestInvitationCore(invitation, review);
-  } catch (error) {
-    if (error instanceof CancellationChangedError)
-      redirect(`/${locale}/g/${token}?cancel=changed#cancel-request`);
-    throw error;
-  }
-  redirect(`/${locale}/cancellation-complete`);
+  const value = String(formData.get("token") ?? "");
+  const result = await cancelGuestInvitationCore(formData, {
+    kind: "token",
+    value,
+  });
+  if (result === "unconfirmed") return;
+  if (result === "committed" || result === "confirmed")
+    redirect(`/${locale}/cancellation-complete`);
+  redirect(
+    `/${locale}/g/${encodeURIComponent(value)}?cancel=changed#cancel-request`,
+  );
 }

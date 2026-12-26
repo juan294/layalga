@@ -3,6 +3,10 @@ import { readFile } from "node:fs/promises";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
 
+vi.mock("@/app/[locale]/(host)/calendar-actions", () => ({
+  issueCalendarFeedAction: vi.fn(),
+  revokeCalendarFeedAction: vi.fn(),
+}));
 vi.mock("@/app/[locale]/(host)/room-actions", () => ({
   applyRoomProposalAction: vi.fn(),
   cancelPrivateBlockAction: vi.fn(),
@@ -98,6 +102,7 @@ const LABELS: RoomLedgerLabels = {
 describe("host room ledger", () => {
   test("renders plan-like doors with text states and host-private details", async () => {
     const element = RoomLedger({
+      feedOwner: { id: "host", homeId: "home", timeZone: "Europe/Madrid" },
       labels: LABELS,
       locale: "en",
       data: {

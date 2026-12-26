@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
+import { readAttempt } from "@/core/action-attempt";
 import { SystemClock } from "@/core/clock";
 import { getDatabaseConnection } from "@/core/db/client";
 import {
@@ -94,12 +95,18 @@ export async function confirmGuestEmail(
 ): Promise<void> {
   const language = locale === "es" ? "es" : "en";
   const capability = String(formData.get("capability") ?? "");
+  const request = readAttempt(formData);
+  if (!request) redirect(`/${language}/guest/verify?invalid=1`);
   const verified = await verifyGuestContact(
     getDatabaseConnection().db,
     capability,
     new SystemClock(),
+    undefined,
+    request,
   );
   if (!verified || !(await setGuestEmailSession(verified.capability))) {
+    // A check can arrive before the first commit. A failed cookie exchange can follow it.
+    if (request.mode === "check" || (verified && request.attempt)) return;
     redirect(`/${language}/guest/verify?invalid=1`);
   }
   redirect(`/${verified.locale}/guest?email=enabled`);

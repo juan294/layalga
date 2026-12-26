@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import postgres from "postgres";
 import { afterAll, describe, expect, it } from "vitest";
@@ -9,6 +9,8 @@ import {
   revokeCalendarFeed,
 } from "./calendar-feed";
 import { renderICalendar } from "./ical";
+import { loadHostRoomLedger } from "@/app/[locale]/(host)/room-data";
+import { createFixtureHousehold } from "@/test-support/fixture-household";
 
 const connectionUrl =
   process.env.DATABASE_URL ??
@@ -19,6 +21,118 @@ const secret = "calendar-feed-integration-secret-32-bytes-minimum";
 describe("calendar feed service", () => {
   afterAll(async () => {
     await db.end({ timeout: 5 });
+  });
+
+  it("recovers only the original active feed without issuing on a check", async () => {
+    const { homeId, hostIds, cleanup } = await createFixtureHousehold(db, {
+      label: "Calendar recovery",
+      hosts: 2,
+      parties: [],
+      rooms: [],
+      tokenSecret: secret,
+    });
+    const input = {
+      homeId,
+      hostId: hostIds[0]!,
+      label: " Family ",
+      locale: "es" as const,
+      secret,
+      attempt: randomBytes(32).toString("hex"),
+    };
+    const check = { ...input, label: "Family", mode: "check" as const };
+    const rows = () => db`
+      select
+        (select count(*)::int from public.calendar_feeds where home_id=${homeId}) as total,
+        (select count(*)::int from public.calendar_feeds where home_id=${homeId} and revoked_at is null) as active,
+        (select count(*)::int from public.audit_events where home_id=${homeId} and kind='calendar_feed_issued') as issued,
+        (select count(*)::int from public.audit_events where home_id=${homeId} and kind='calendar_feed_revoked') as revoked
+    `;
+    try {
+      expect((await issueCalendarFeed(db, check)) === null).toBe(true);
+      expect(
+        await issueCalendarFeed(db, { ...check, attempt: undefined }),
+      ).toBeNull();
+      expect(await rows()).toEqual([
+        { total: 0, active: 0, issued: 0, revoked: 0 },
+      ]);
+
+      const issuer = postgres(connectionUrl, { max: 2, prepare: false });
+      const [first, replay] = await Promise.all([
+        issueCalendarFeed(issuer, input),
+        issueCalendarFeed(issuer, input),
+      ]).finally(() => issuer.end());
+      if (!first) throw new Error("Missing first issuance");
+      expect(replay?.id === first.id && replay.token === first.token).toBe(
+        true,
+      );
+      expect(first.label).toBe("Family");
+      // A new connection can recover after the issuer is gone.
+      const checks = await Promise.all([
+        issueCalendarFeed(db, check),
+        issueCalendarFeed(db, check),
+      ]);
+      expect(
+        checks.every(
+          (feed) => feed?.id === first.id && feed.token === first.token,
+        ),
+      ).toBe(true);
+      expect((await loadCalendarFeed(db, first.token, secret))?.locale).toBe(
+        "es",
+      );
+      for (const change of [
+        { label: "Changed" },
+        { locale: "en" as const },
+        { hostId: hostIds[1]! },
+        { attempt: randomBytes(32).toString("hex") },
+        { secret: secret + "x" },
+      ]) {
+        expect(await issueCalendarFeed(db, { ...check, ...change })).toBeNull();
+      }
+      expect(
+        await issueCalendarFeed(db, { ...input, label: "Changed" }),
+      ).toBeNull();
+      expect(await rows()).toEqual([
+        { total: 1, active: 1, issued: 1, revoked: 0 },
+      ]);
+      const audit =
+        await db`select payload from public.audit_events where home_id=${homeId} and kind='calendar_feed_issued'`;
+      expect(audit).toEqual([
+        { payload: { feedId: first.id, label: "Family", locale: "es" } },
+      ]);
+      const active = async () =>
+        (await loadHostRoomLedger(db, homeId, ["2026-09-01", "2026-10-01"]))
+          .feeds;
+      expect(await active()).toEqual([
+        {
+          id: first.id,
+          label: "Family",
+          locale: "es",
+          createdAt: expect.stringMatching(/T.*Z$/),
+        },
+      ]);
+
+      await revokeCalendarFeed(db, {
+        homeId,
+        hostId: input.hostId,
+        feedId: first.id,
+      });
+      expect(await issueCalendarFeed(db, check)).toBeNull();
+      expect(await issueCalendarFeed(db, input)).toBeNull();
+      expect(await loadCalendarFeed(db, first.token, secret)).toBeNull();
+      expect(await active()).toEqual([]);
+      const replacement = await issueCalendarFeed(db, {
+        ...input,
+        attempt: randomBytes(32).toString("hex"),
+      });
+      expect(Boolean(replacement && replacement.token !== first.token)).toBe(
+        true,
+      );
+      expect(await rows()).toEqual([
+        { total: 2, active: 1, issued: 2, revoked: 1 },
+      ]);
+    } finally {
+      await cleanup();
+    }
   });
 
   it("stores only a token HMAC, reads without writes, and revokes uniformly", async () => {
@@ -80,6 +194,7 @@ describe("calendar feed service", () => {
         locale: "en",
         secret,
       });
+      if (!issued) throw new Error("Expected a newly issued feed");
       const [stored] = await db<
         { token_hash_text: string; audit_count: number }[]
       >`

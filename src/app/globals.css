@@ -127,6 +127,24 @@ a {
   border-bottom: 1px solid var(--rule);
 }
 
+.action-recovery button {
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  color: var(--sheet);
+  background: var(--teal);
+  border: 0;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.action-recovery button + a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: 100%;
+}
+
 .action-recovery a {
   font-weight: 600;
 }

@@ -239,6 +239,12 @@
       "noProposals": "No hay propuestas de habitaciones pendientes.",
       "feedsTitle": "Calendarios familiares",
       "feedsHelp": "Crea enlaces de suscripción independientes y revocables para tus dispositivos y el calendario familiar.",
+      "feedReference": "Creado el {created} · Ref. {reference}",
+      "feedAccountChanged": "Tu cuenta ha cambiado. Consulta los calendarios activos antes de crear otro.",
+      "reloadRooms": "Volver a cargar Habitaciones",
+      "feedRecovery": "Si pierdes un enlace, consulta los calendarios activos. Revoca el que corresponda antes de crear otro.",
+      "feedRevoked": "Calendario revocado.",
+      "revokeUnconfirmed": "No hemos podido confirmar la revocación. Consulta los calendarios activos antes de volver a intentarlo.",
       "feedLabel": "Etiqueta del calendario",
       "issueFeed": "Crear calendario",
       "working": "Procesando…",
@@ -620,6 +626,16 @@
       "guestReconfirmationSent": "El huésped recibió la solicitud de reconfirmación.",
       "escalationSent": "Los dos anfitriones recibieron el aviso."
     }
+  },
+  "Recovery": {
+    "check": "Comprobar el resultado",
+    "checking": "Comprobando…",
+    "unknown": "No hemos podido confirmar el resultado. Compruébalo antes de volver a intentarlo.",
+    "calendar": "Mantén esta página abierta para recuperar el mismo enlace. Si sales, consulta los calendarios activos antes de crear otro.",
+    "verify": "Puedes comprobarlo aquí durante 15 minutos. Si pierdes esta página, revisa las preferencias de correo desde la invitación original o Mis visitas, o consulta al anfitrión.",
+    "cancel": "Puedes comprobarlo aquí durante 15 minutos. Un enlace no válido no confirma la cancelación. Revisa Mis visitas o consulta al anfitrión.",
+    "rooms": "Abrir Habitaciones en otra pestaña",
+    "visits": "Abrir Mis visitas en otra pestaña"
   },
   "Connection": {
     "offline": "Se ha perdido la conexión. Mantén esta página abierta. Comprueba los últimos cambios antes de volver a enviarlos.",

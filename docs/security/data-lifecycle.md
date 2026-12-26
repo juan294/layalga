@@ -109,9 +109,17 @@ It exists from the start of G6 until the pilot ends, and at most 14 days: the co
 
 Every accepted call reads Auth `GET /user` with a 3-second limit (`src/lib/auth/assistant-bearer.ts:49`). A revoked grant, a deleted or banned user, or an unverifiable token is a 401; a timeout or an Auth fault is a 503 with `Retry-After`, and the connection stays. The rate count runs before this call, so a valid token cannot send Auth more than the account and client limits allow.
 
+## Interrupted one-time actions
+
+When a person confirms an email, cancels through an invitation or reminder session, or creates a calendar, the hydrated form generates 32 random bytes for that submission. The open form sends the value only in the initial POST and an explicit **Check result** POST. Closing the page loses this proof. No app cache, browser storage, URL, audit text or agent input contains the raw attempt. Reconnecting issues no write. Without a proof, a previous success cannot be claimed from a new form. A legacy session cancellation without a reviewed invitation must return to review.
+
+The email contact retains a purpose-specific HMAC of the attempt and original signed verification, including its generation, plus the original return expiry. Both fields start empty. A new registration or withdrawal of consent clears them. The digest can outlive the 15-minute recovery window under the existing contact retention policy. The original signed link, consent, generation, fingerprint and live invitation must still match. A shorter current expiry wins. Recovery cannot extend the original return expiry or create another verification email.
+
+A guest cancellation stores a separate HMAC with the existing cancellation audit. It binds the original credential, household, party, invitation, reviewed visit and dates, including a withdrawal with no visit. The audit contains no raw credential, attempt or reviewed dates. For 15 minutes a matching check can acknowledge the cancellation. It grants no session and returns no booking details. The digest follows the existing 365-day audit payload retention.
+
 ## Calendar feed capabilities
 
-An iCalendar URL is a bearer capability. Each feed uses a different 32-byte random token. The database stores a purpose-bound HMAC under `CALENDAR_FEED_SECRET`, not the plaintext token. The host sees the subscription URL when the feed is issued and can revoke that feed independently. Unknown and revoked tokens return the same not-found response.
+An iCalendar URL is a bearer capability. The server derives a 32-byte token using a dedicated issuance HMAC over the household, host and random attempt. A separate HMAC under `CALENDAR_FEED_SECRET` validates the token. Only that validation hash is stored. Legacy calls without proof still get a random token. A check can reproduce the URL only for the same active feed, creator, label, locale and attempt. A revoked feed stays revoked. Neither the displayed reference nor the label can reconstruct a token. The host sees the subscription URL when the feed is issued and can revoke that feed independently. Unknown and revoked tokens return the same not-found response.
 
 The feed publishes at most the 500 most recent eligible all-day events, ordered by stay before deterministic rendering, with generic summaries. It can include the guest count and guest-visible room labels. It excludes guest and host names, email addresses, invitation content, special requests, arrival details, private notes, raw proposal text, and all capability tokens. Reading the feed does not mutate application state.
 

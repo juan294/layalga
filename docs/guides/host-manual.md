@@ -104,8 +104,12 @@ Memory does not change party counts, dates, explicit requests, consent or househ
 
 Create a labeled feed, copy its bearer URL once, and subscribe in a calendar application. Keep the URL private and revoke it if exposed. Events use generic stay/private-use summaries, counts and guest-facing room labels; they omit names and notes. Stable identifiers and cancellation tombstones support removal of cancelled events.
 
+If the connection drops during setup, keep the page open and choose **Check result** after you reconnect. This looks for the same private link. Copy it now. If you have closed the page, open **Rooms** and identify the calendar by its creation time and reference. Two calendars can share a label. Revoke the matching calendar before creating a replacement. If the revocation reply is missing, reopen **Rooms** to check which calendars are still active.
+
 Feeds are read-only. Refresh timing belongs to the subscribing application. Calendar edits do not write back into L’Ayalga.
 
 ## 10. Recovery
+
+Keep the original page open if a save takes longer than usual. After ten seconds you can check the saved entry in a new tab. Your edits stay on the original page while it is open. Check the submitted month for room changes. For an interrupted **Forget this family**, reload the records first. Some records may already be gone. A family marked unavailable needs another read before you can tell what remains.
 
 For technical failures, use the displayed retry and operator guidance in the [runtime runbook](../release/runtime-database-and-identity.md). Do not assume that a failed run booked a stay, or that an email reached its recipient.

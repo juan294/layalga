@@ -149,6 +149,13 @@ describe("getAuthorizedRunSnapshot events", () => {
     );
     await seedEvent(
       homeId,
+      runId,
+      "invitation_cancelled",
+      { attemptHash: "private-receipt" },
+      "2026-09-01T11:30:00.000Z",
+    );
+    await seedEvent(
+      homeId,
       otherRunId,
       "tool_call",
       { name: "notify" },
@@ -176,6 +183,7 @@ describe("getAuthorizedRunSnapshot events", () => {
     expect(serialized).not.toContain("sensitive room detail");
     expect(serialized).not.toContain("reason");
     expect(serialized).not.toContain("roomIds");
+    expect(serialized).not.toContain("private-receipt");
   });
 
   it("returns an empty events array for a run with no audit rows", async () => {
