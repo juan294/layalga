@@ -2,6 +2,12 @@
 
 Implementation plans live here. The current completion plan supersedes earlier plans as the source for remaining work; historical plans and their evidence remain dated records. See [the current roadmap](../roadmap.md) for product status and remaining owner actions.
 
+## Proposed work
+
+- [Faster bookings and recovery after connection loss](2026-12-26-performance-and-network-reliability.md) covers seven phases, starting with repeat invitation searches. [Local audit and measurements](../research/2026-12-26-performance-and-network-reliability.md).
+
+## Earlier plans
+
 - `2026-08-29-layalga-hackathon-build.md` -- the hackathon build plan, phases 0 to 6 in `2026-08-29-layalga-hackathon-build-phases/`.
 - `2026-08-31-agent-first-room-coordination.md` -- the room inventory, agent tool, WebMCP, and calendar-feed plan, phases 1 to 6 in `2026-08-31-agent-first-room-coordination-phases/`.
 - `2026-09-03-hackathon-final-stretch.md` -- AgentCore live and selected, run timeline, SES host pings, returning-guest memory, tracing, and submission, phases 0 to 5 in `2026-09-03-hackathon-final-stretch-phases/`.
