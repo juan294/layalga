@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import postgres from "postgres";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NoopScheduler } from "@/agent/deps";
 import {
@@ -14,7 +14,9 @@ import { InterruptedModel } from "@/agent/test-support/interrupted-model";
 import type { AgentTask } from "@/agent/task";
 import { FakeClock } from "@/core/clock";
 import { withdrawInvitation } from "@/core/booking/cancellation";
+import { localAdmin } from "@/test-support/local-supabase";
 
+import * as jobs from "./jobs";
 import {
   dispatchDueJobs,
   reconcileStaleRuns,
@@ -176,6 +178,261 @@ describe("reconfirmation jobs", () => {
     ).rejects.toThrow("no step left");
 
     expect(await jobHold()).toEqual({ status: "scheduled", run_id: null });
+  });
+
+  it.each(["during dispatch", "after dispatch", "after a second failure"])(
+    "ignores a delayed failure %s of a new claim with the same run ID",
+    async (timing) => {
+      const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+      const { runId } = await dispatchedTick(clock);
+      const deps = agentDeps(clock, new ScriptedModel([]));
+      const replacement = localAdmin("layalga_web_runtime");
+      const next = { ...deps, db: replacement };
+      // Hold only the release call. Both workers and the new job claim
+      // commit on real connections before the old failure reaches the job.
+      const release = jobs.failDispatchedJob;
+      const delayed = vi
+        .spyOn(jobs, "failDispatchedJob")
+        .mockResolvedValue(undefined);
+      try {
+        await expect(executeQueuedAgentRun(runId, deps)).rejects.toThrow(
+          "no step left",
+        );
+        expect(delayed).toHaveBeenCalledOnce();
+        const oldFailure = delayed.mock.calls[0]!;
+        clock.advance(11 * 60_000);
+        const batch = await dispatchDueJobs(
+          replacement,
+          clock,
+          {
+            async enqueue(task, options) {
+              if (timing === "during dispatch") await release(...oldFailure);
+              return enqueueAgentTask(task, next, options);
+            },
+          },
+          homeId,
+        );
+        expect(batch).toMatchObject([{ runId, status: "queued" }]);
+        if (timing === "after a second failure") {
+          await expect(executeQueuedAgentRun(runId, next)).rejects.toThrow(
+            "no step left",
+          );
+        }
+        if (timing !== "during dispatch") await release(...oldFailure);
+        expect(await jobHold()).toEqual({ status: "running", run_id: runId });
+        if (timing === "after a second failure") {
+          await release(...delayed.mock.calls[1]!);
+          const [job] = await sql`
+            select status, attempt_count, available_at
+            from public.scheduled_jobs where id = ${chaseJobId}
+          `;
+          expect(job).toEqual({
+            status: "scheduled",
+            attempt_count: 2,
+            available_at: new Date("2099-09-15T07:16:00Z"),
+          });
+        }
+      } finally {
+        delayed.mockRestore();
+        await replacement.end();
+      }
+    },
+  );
+
+  it("rolls back the queued run when a new claim takes the reminder before linkage", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const replacement = randomUUID();
+    const results = await dispatchDueJobs(
+      sql,
+      clock,
+      {
+        async enqueue(task, preparation) {
+          await sql`update scheduled_jobs set claim_token=${replacement} where id=${task.jobId}`;
+          return enqueueAgentTask(
+            task,
+            agentDeps(clock, new ScriptedModel([])),
+            preparation,
+          );
+        },
+      },
+      homeId,
+    );
+    expect(results).toMatchObject([{ status: "skipped", jobId: chaseJobId }]);
+    expect(
+      await sql`select run_id,claim_token from scheduled_jobs where id=${chaseJobId}`,
+    ).toEqual([{ run_id: null, claim_token: replacement }]);
+    expect(
+      await sql`select id from runs where home_id=${homeId} and task='tick'`,
+    ).toEqual([]);
+  });
+
+  it("links before a second tick can claim a new or restarted run, through quarantine", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const worker = localAdmin("layalga_agent_runtime");
+    const producer = localAdmin("layalga_web_runtime");
+    try {
+      const expected = ["2099-09-15T07:01:00Z", "2099-09-15T07:06:00Z", null];
+      for (const [index, due] of expected.entries()) {
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let execution: Promise<string> | undefined;
+        let linkedAtClaim = false;
+        try {
+          const batch = await dispatchDueJobs(
+            producer,
+            clock,
+            {
+              async enqueue(task, options) {
+                const queued = await enqueueAgentTask(
+                  task,
+                  { ...agentDeps(clock, new ScriptedModel([])), db: producer },
+                  options,
+                );
+                const model = new InterruptedModel(async () => {
+                  started.resolve();
+                  await release.promise;
+                });
+                execution = executeQueuedAgentRun(queued.runId, {
+                  ...agentDeps(clock, model),
+                  db: worker,
+                }).then(
+                  () => "unexpected completion",
+                  (err: Error) => err.message,
+                );
+                await Promise.race([
+                  started.promise,
+                  execution.then((message) => {
+                    throw new Error(message);
+                  }),
+                ]);
+                linkedAtClaim = (await jobHold())?.run_id === queued.runId;
+                return queued;
+              },
+            },
+            homeId,
+          );
+          expect(batch).toMatchObject([
+            { status: "queued", jobId: chaseJobId },
+          ]);
+          release.resolve();
+          expect(await execution).toMatch(/worker is interrupted/);
+          const [job] =
+            await sql`select status,attempt_count,run_id,available_at from scheduled_jobs where id=${chaseJobId}`;
+          expect(job).toMatchObject({
+            status: due ? "scheduled" : "quarantined",
+            attempt_count: index + 1,
+            run_id: null,
+          });
+          expect(linkedAtClaim).toBe(true);
+          if (due) {
+            expect(job!.available_at).toEqual(new Date(due));
+            clock.set(new Date(due));
+          }
+        } finally {
+          release.resolve();
+          await execution;
+        }
+      }
+      clock.advance(11 * 60_000);
+      expect(
+        await dispatchDueJobs(producer, clock, { enqueue: vi.fn() }, homeId),
+      ).toEqual([]);
+    } finally {
+      await producer.end();
+      await worker.end();
+    }
+  });
+
+  it("does not apply the old retry time after a standalone enqueue restarts a failed tick", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const { runId } = await dispatchedTick(clock);
+    const release = jobs.failDispatchedJob;
+    const delayed = vi
+      .spyOn(jobs, "failDispatchedJob")
+      .mockResolvedValue(undefined);
+    const other = localAdmin("layalga_web_runtime");
+    try {
+      const deps = agentDeps(clock, new ScriptedModel([]));
+      await expect(executeQueuedAgentRun(runId, deps)).rejects.toThrow(
+        "no step left",
+      );
+      clock.advance(30_000);
+      const next = { ...deps, db: other };
+      const queued = await enqueueAgentTask(
+        { task: "tick", homeId, jobId: chaseJobId },
+        next,
+      );
+      expect(queued.runId).toBe(runId);
+      await expect(executeQueuedAgentRun(runId, next)).rejects.toThrow(
+        "no step left",
+      );
+      expect(delayed).toHaveBeenCalledTimes(2);
+      await release(...delayed.mock.calls[0]!);
+      expect(await jobHold()).toEqual({ status: "running", run_id: runId });
+      await release(...delayed.mock.calls[1]!);
+      const [job] =
+        await sql`select status,attempt_count,available_at from scheduled_jobs where id=${chaseJobId}`;
+      expect(job).toEqual({
+        status: "scheduled",
+        attempt_count: 1,
+        available_at: new Date("2099-09-15T07:01:30Z"),
+      });
+    } finally {
+      delayed.mockRestore();
+      await other.end();
+    }
+  });
+
+  it("keeps the replacement worker's retry delay on the same reminder claim", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const { runId } = await dispatchedTick(clock);
+    // Pause release by the replacement. The older execution returns first.
+    const release = jobs.failDispatchedJob;
+    const delayed = vi
+      .spyOn(jobs, "failDispatchedJob")
+      .mockResolvedValueOnce(undefined);
+    try {
+      const model = new InterruptedModel(async () => {
+        await sql`update runs set deadline_at=now()-interval '1 second' where id=${runId}`;
+        expect(await reconcileStaleRuns(sql, homeId)).toBe(1);
+        await expect(
+          executeQueuedAgentRun(runId, agentDeps(clock, new ScriptedModel([]))),
+        ).rejects.toThrow("no step left");
+      });
+      await expect(
+        executeQueuedAgentRun(runId, agentDeps(clock, model)),
+      ).rejects.toThrow("Failed to write");
+      expect(delayed).toHaveBeenCalledTimes(2);
+      expect(await jobHold()).toEqual({ status: "running", run_id: runId });
+      await release(...delayed.mock.calls[0]!);
+      expect(await jobHold()).toEqual({ status: "scheduled", run_id: null });
+    } finally {
+      delayed.mockRestore();
+    }
+  });
+
+  it("releases a claimed reminder for retry if the authority read fails", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const { runId } = await dispatchedTick(clock);
+    const db = new Proxy(sql, {
+      apply(target, self, args) {
+        if (
+          Array.isArray(args[0]) &&
+          args[0].join(" ").includes("select job.visit_id, visit.party_id")
+        ) {
+          throw new Error("Authority read lost");
+        }
+        return Reflect.apply(target, self, args);
+      },
+    });
+    await expect(
+      executeQueuedAgentRun(runId, {
+        ...agentDeps(clock, new ScriptedModel([])),
+        db,
+      }),
+    ).rejects.toThrow("Authority read lost");
+    expect(await jobHold()).toEqual({ status: "scheduled", run_id: null });
+    expect(await notificationCount()).toBe(0);
   });
 
   it("releases the job of a run the deadline sweeper already failed", async () => {
@@ -406,6 +663,107 @@ describe("reconfirmation jobs", () => {
       attempt_count: 0,
       available_at: clock.now(),
     });
+  });
+
+  it("reconciles once per batch and recovers a later expiry on the next pass", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const statements: string[] = [];
+    const db = postgres(databaseUrl, {
+      prepare: false,
+      debug: (_, query) => statements.push(query),
+    });
+    const deps = { ...agentDeps(clock, new ScriptedModel([])), db };
+    const stale = randomUUID();
+    try {
+      const batch = await dispatchDueJobs(
+        db,
+        clock,
+        {
+          async enqueue(task, options) {
+            await sql`
+              insert into public.runs (id, home_id, session_id, task, deadline_at)
+              values (${stale}, ${homeId}, 'late-expiry', 'tick', now() - interval '1 minute')
+            `;
+            return enqueueAgentTask(task, deps, options);
+          },
+        },
+        homeId,
+      );
+      expect(batch).toMatchObject([{ status: "queued", jobId: chaseJobId }]);
+      expect(
+        statements.filter((q) => q.includes("Agent worker lease expired")),
+      ).toHaveLength(1);
+      expect(statements.some((q) => q.includes("as actor_requests"))).toBe(
+        false,
+      );
+      const [row] =
+        await sql`select payload from public.runs where id = ${batch[0]!.runId!}`;
+      expect(row?.payload).toEqual({ task: "tick", homeId, jobId: chaseJobId });
+      const [before] =
+        await sql`select status from public.runs where id = ${stale}`;
+      expect(before?.status).toBe("running");
+      expect(
+        await dispatchDueJobs(db, clock, { enqueue: vi.fn() }, homeId),
+      ).toEqual([]);
+      const [after] =
+        await sql`select status from public.runs where id = ${stale}`;
+      expect(after?.status).toBe("failed");
+    } finally {
+      await db.end();
+    }
+  });
+
+  it("limits the sweep exemption to ticks in the prepared scope", async () => {
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    const statements: string[] = [];
+    const db = postgres(databaseUrl, {
+      prepare: false,
+      debug: (_, query) => statements.push(query),
+    });
+    const deps = { ...agentDeps(clock, new ScriptedModel([])), db };
+    const tick = { task: "tick" as const, homeId, jobId: chaseJobId };
+    const sweeps = () =>
+      statements.filter((q) => q.includes("Agent worker lease expired")).length;
+    try {
+      await enqueueAgentTask(tick, deps, { reconciledHomeId: null });
+      expect(sweeps()).toBe(0);
+      await enqueueAgentTask(tick, deps, { reconciledHomeId: randomUUID() });
+      expect(sweeps()).toBe(1);
+      const forged = { ...tick, reconciledHomeId: null };
+      await enqueueAgentTask(forged, deps);
+      expect(sweeps()).toBe(2);
+      await enqueueAgentTask(
+        { task: "guest_reconfirm", homeId, visitId, answer: "yes" },
+        deps,
+        { reconciledHomeId: null },
+      );
+      expect(sweeps()).toBe(3);
+      expect(
+        statements.filter((q) => q.includes("as actor_requests")),
+      ).toHaveLength(1);
+    } finally {
+      await db.end();
+    }
+  });
+
+  it("does not claim or enqueue jobs when the initial sweep fails", async () => {
+    const db = postgres(databaseUrl, {
+      prepare: false,
+      connection: { default_transaction_read_only: true },
+    });
+    const enqueue = vi.fn();
+    try {
+      const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+      await expect(
+        dispatchDueJobs(db, clock, { enqueue }, homeId),
+      ).rejects.toMatchObject({
+        code: "25006",
+      });
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await jobHold()).toEqual({ status: "scheduled", run_id: null });
+    } finally {
+      await db.end();
+    }
   });
 
   it("dispatches the due batch to durable runs without waiting for model work", async () => {

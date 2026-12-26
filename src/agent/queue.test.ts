@@ -12,13 +12,20 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeClock, SystemClock } from "@/core/clock";
 
+import { checkDatabaseHealth, healthStatus } from "@/app/api/health/health";
+import { closeDatabase } from "@/core/db/client";
+import { localWebDatabase } from "@/test-support/local-supabase";
+import { dispatchDueJobs } from "@/core/reconfirmation/jobs";
+import { acceptAgentRunExecution } from "./runtime/async-execution";
 import { NoopScheduler } from "./deps";
 import {
   drainAgentQueue,
   enqueueAgentTask,
   executeQueuedAgentRun,
 } from "./queue";
-import { runAgentTask } from "./run-task";
+import { retryHostCaptureRun, runAgentTask } from "./run-task";
+import { scriptedModelForTask } from "./scripted-model-selection";
+import { withdrawInvitation } from "@/core/booking/cancellation";
 import { ScriptedModel } from "./scripted-model";
 import type { AgentTask } from "./task";
 
@@ -81,6 +88,7 @@ async function waitForRunStatus(
 
 describe("durable agent queue", () => {
   afterAll(() => sql.end());
+  afterAll(() => closeDatabase());
 
   it("replays only an unchanged capture UUID and shares the legacy capture budget", async () => {
     const fixture = await seedHost();
@@ -452,6 +460,333 @@ describe("durable agent queue", () => {
     }
   });
 
+  it.each(["throws", "accepts"] as const)(
+    "rotates past unclaimed runs when the executor %s and delivers each reminder once",
+    async (behavior) => {
+      const f = await seedHost();
+      const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+      try {
+        const ids = await queuedReminders(f, clock);
+        const failures: string[] = [];
+        const passes: number[][] = [];
+        for (let n = 0; n < 4; n++) {
+          const picks: number[] = [];
+          const result = await drainAgentQueue(
+            sql,
+            clock,
+            async (runId, task) => {
+              picks.push(ids.indexOf(runId) + 1);
+              if (behavior === "throws") throw new Error("transport lost");
+              return acceptAgentRunExecution(
+                { operation: "execute_run", runId, task },
+                {
+                  addAsyncTask: () => 1,
+                  completeAsyncTask: () => {},
+                  track: () => {},
+                  reportFailure: (id) => {
+                    failures.push(id);
+                  },
+                  execute: async () => {
+                    throw new Error("no worker");
+                  },
+                },
+              );
+            },
+          );
+          expect(result.dispatched).toBe(
+            behavior === "accepts" ? picks.length : 0,
+          );
+          expect(result.failed).toBe(behavior === "throws" ? picks.length : 0);
+          expect(result.claimedRunIds).toHaveLength(picks.length);
+          passes.push(picks.sort());
+          clock.advance(60_000);
+        }
+        expect(passes).toEqual([[1, 2], [3], [], []]);
+        expect(failures).toHaveLength(behavior === "accepts" ? 3 : 0);
+        const rows =
+          await sql`select status,execution_attempt_count as attempts from runs where home_id=${f.homeId}`;
+        expect(rows).toEqual(Array(3).fill({ status: "queued", attempts: 0 }));
+        const ops = await checkDatabaseHealth();
+        expect(ops.oldestUnclaimedWorkSeconds).toBeGreaterThanOrEqual(660);
+        expect(healthStatus({ ready: true, issues: [] }, ops)).toBe("degraded");
+        // Age only the handoff. A recovered worker must use the original links.
+        await sql`update runs set last_dispatched_at=now()-interval '1 minute' where home_id=${f.homeId}`;
+        for (let n = 0; n < 2; n++) {
+          const result = await drainAgentQueue(sql, clock, (id, task) => {
+            const runtime = deps(new ScriptedModel([]), clock);
+            return executeQueuedAgentRun(id, {
+              ...runtime,
+              model: scriptedModelForTask(task, runtime),
+            });
+          });
+          expect(result.failed).toBe(0);
+          expect(result.completed).toBe(n === 0 ? 2 : 1);
+        }
+        const delivered =
+          await sql`select r.id as run_id, count(n.id)::int as notifications
+        from scheduled_jobs j join runs r on r.payload->>'jobId'=j.id::text and r.home_id=j.home_id
+        left join notifications n on n.scheduled_job_id=j.id and n.kind='reconfirm_chase'
+        where j.home_id=${f.homeId} and j.status='done' and r.status='completed' and r.execution_attempt_count=1 and j.run_id is null group by r.id`;
+        expect(delivered).toHaveLength(3);
+        expect(delivered).toEqual(
+          expect.arrayContaining(
+            ids.map((run_id) => ({ run_id, notifications: 1 })),
+          ),
+        );
+      } finally {
+        await cleanup(f.homeId);
+      }
+    },
+  );
+
+  it("uses database time, keeps the oldest session member first and rotates waiting sessions at the next minute", async () => {
+    const f = await seedHost();
+    const clock = new FakeClock(new Date("2001-01-01"));
+    try {
+      const ids = await queuedSessions(f, 5);
+      await sql`update runs set session_id='same' where id in (${ids[0]},${ids[1]})`;
+      await sql`update runs set queue_available_at=now()+interval '1 hour' where id=${ids[4]}`;
+      const pick = async (concurrency = 2) => {
+        const ids: string[] = [];
+        await drainAgentQueue(
+          sql,
+          clock,
+          async (id) => {
+            ids.push(id);
+            throw new Error("transport");
+          },
+          { concurrency },
+        );
+        return ids;
+      };
+      expect(await pick()).toEqual([ids[0], ids[2]]);
+      clock.set(new Date("2099-01-01"));
+      await sql`update runs set last_dispatched_at=now()-interval '1 minute' where home_id=${f.homeId} and last_dispatched_at is not null`;
+      expect(await pick()).toEqual([ids[3], ids[0]]);
+      expect(await pick(0)).toEqual([ids[2]]);
+      expect(await pick()).toEqual([]);
+      expect(
+        await sql`select id from runs where home_id=${f.homeId} and last_dispatched_at is null order by started_at`,
+      ).toEqual([{ id: ids[1] }, { id: ids[4] }]);
+    } finally {
+      await cleanup(f.homeId);
+    }
+  });
+
+  it("selects different heads on concurrent connections and skips a locked head without overtaking it", async () => {
+    const f = await seedHost();
+    const app = localWebDatabase();
+    try {
+      const ids = await queuedSessions(f, 7);
+      await sql`update runs set session_id='same' where id in (${ids[0]},${ids[1]})`;
+      const seen: string[] = [];
+      const execute = async (id: string) => {
+        seen.push(id);
+        return { status: "accepted" as const, runId: id };
+      };
+      await sql.begin(async (tx) => {
+        await tx`select id from runs where id=${ids[0]} for update`;
+        await Promise.all([
+          drainAgentQueue(app.db, new SystemClock(), execute),
+          drainAgentQueue(sql, new SystemClock(), execute),
+        ]);
+        expect(seen.sort()).toEqual(ids.slice(2, 6).sort());
+      });
+      const result = await drainAgentQueue(sql, new SystemClock(), execute, {
+        concurrency: 20,
+      });
+      expect(result.claimedRunIds).toEqual([ids[0], ids[6]]);
+      expect(new Set(seen).size).toBe(6);
+    } finally {
+      await app.sql.end();
+      await cleanup(f.homeId);
+    }
+  });
+
+  it("keeps a legacy stale lease ahead of its sibling, skips a final attempt and invalidates only malformed input", async () => {
+    const f = await seedHost();
+    try {
+      const ids = await queuedSessions(f, 5);
+      await sql`update runs set session_id='same' where id in (${ids[0]},${ids[1]})`;
+      await sql`update runs set status='running', queue_available_at=null,queue_claimed_at=now()-interval '7 minutes',queue_claim_token=gen_random_uuid(),execution_attempt_count=1 where id=${ids[1]}`;
+      await sql`update runs set execution_attempt_count=3 where id=${ids[2]}`;
+      await sql`update runs set payload='{}' where id=${ids[3]}`;
+      const result = await drainAgentQueue(
+        sql,
+        new SystemClock(),
+        async (id) => ({ status: "accepted", runId: id }),
+        { concurrency: 4 },
+      );
+      expect(result.claimedRunIds.sort()).toEqual([ids[1], ids[4]].sort());
+      expect(result.failed).toBe(1);
+      expect(
+        await sql`select id,result->>'code' as code from runs where home_id=${f.homeId} and status='failed'`,
+      ).toEqual([{ id: ids[3], code: "invalid_persisted_task" }]);
+    } finally {
+      await cleanup(f.homeId);
+    }
+  });
+
+  it("keeps the selection limit between one and four", async () => {
+    const f = await seedHost();
+    try {
+      const ids = await queuedSessions(f, 7);
+      const pick = (concurrency: number) =>
+        drainAgentQueue(
+          sql,
+          new SystemClock(),
+          async (runId) => ({ status: "accepted", runId }),
+          { concurrency },
+        );
+      expect((await pick(0)).claimedRunIds).toEqual(ids.slice(0, 1));
+      expect((await pick(10)).claimedRunIds).toEqual(ids.slice(1, 5));
+      expect((await pick(2)).claimedRunIds).toEqual(ids.slice(5));
+    } finally {
+      await cleanup(f.homeId);
+    }
+  });
+
+  it.each([
+    "capture retry",
+    "ordinary restart",
+    "payload correction",
+    "new dispatch",
+  ] as const)("discards a late invalidation after a %s", async (recovery) => {
+    const f = await seedHost();
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    // Delay only the actual invalidation query. Other connections can now repair or restart the row.
+    const delayed = new Proxy(sql, {
+      apply(target, self, args) {
+        const query = Reflect.apply(target, self, args);
+        if (
+          Array.isArray(args[0]) &&
+          args[0].join(" ").includes("Invalid persisted agent task")
+        ) {
+          paused.resolve();
+          return resume.promise.then(() => query);
+        }
+        return query;
+      },
+    });
+    const runtime = deps(new ScriptedModel([]));
+    const task = hostTask(f, "Dinner for the whole family");
+    const host = { id: f.hostId, homeId: f.homeId };
+    const accept = async (runId: string) => ({
+      status: "accepted" as const,
+      runId,
+    });
+    let draining: ReturnType<typeof drainAgentQueue> | undefined;
+    try {
+      const { runId } = await enqueueAgentTask(task, runtime);
+      await sql`update runs set payload='{}' where id=${runId}`;
+      draining = drainAgentQueue(delayed, runtime.clock, accept);
+      await Promise.race([
+        paused.promise,
+        draining.then(() => {
+          throw new Error("Missing invalidation");
+        }),
+      ]);
+      const restarting =
+        recovery === "capture retry" || recovery === "ordinary restart";
+      if (recovery === "new dispatch") {
+        await sql`update runs set last_dispatched_at=now()-interval '1 minute' where id=${runId}`;
+      } else {
+        if (restarting) {
+          await sql`update runs set status='failed',finished_at=now() where id=${runId}`;
+          expect(await retryHostCaptureRun(sql, host, runId)).toBeNull();
+        }
+        await sql`update runs set payload=${JSON.stringify(task)}::text::jsonb where id=${runId}`;
+        if (recovery === "ordinary restart")
+          expect((await enqueueAgentTask(task, runtime)).runId).toBe(runId);
+        if (recovery === "capture retry")
+          expect(await retryHostCaptureRun(sql, host, runId)).toEqual(task);
+        if (restarting) {
+          const fresh = await drainAgentQueue(sql, runtime.clock, accept);
+          expect(fresh.claimedRunIds).toEqual([runId]);
+        }
+      }
+      resume.resolve();
+      expect((await draining).failed).toBe(0);
+      expect(
+        await sql`select status,request_attempt_count,execution_attempt_count from runs where id=${runId}`,
+      ).toEqual([
+        {
+          status: "queued",
+          request_attempt_count: restarting ? 2 : 1,
+          execution_attempt_count: 0,
+        },
+      ]);
+    } finally {
+      resume.resolve();
+      await draining;
+      await cleanup(f.homeId);
+    }
+  });
+
+  it("allows direct work alongside a waiting sibling, then drains the original request", async () => {
+    const f = await seedHost();
+    const runtime = deps(
+      new ScriptedModel([{ text: "Direct." }, { text: "Earlier." }]),
+    );
+    try {
+      const first = await enqueueAgentTask(hostTask(f, "First"), runtime);
+      const direct = await runAgentTask(hostTask(f, "Second"), runtime);
+      expect(direct).toMatchObject({
+        status: "completed",
+        sessionId: first.sessionId,
+      });
+      const result = await drainAgentQueue(sql, runtime.clock, (id) =>
+        executeQueuedAgentRun(id, runtime),
+      );
+      expect(result).toMatchObject({
+        claimedRunIds: [first.runId],
+        completed: 1,
+      });
+    } finally {
+      await cleanup(f.homeId);
+    }
+  });
+
+  it("honors a guest cancellation between dispatch and claim", async () => {
+    const f = await seedHost();
+    const clock = new FakeClock(new Date("2099-09-15T07:00:00Z"));
+    try {
+      const [runId] = await queuedReminders(f, clock);
+      const picked = await drainAgentQueue(
+        sql,
+        clock,
+        async (id) => ({ status: "accepted", runId: id }),
+        { concurrency: 1 },
+      );
+      expect(picked.claimedRunIds).toEqual([runId]);
+      const [visit] =
+        await sql`select v.id,v.invitation_id,v.party_id,lower(v.stay)::text as arrival,upper(v.stay)::text as departure
+        from visits v join scheduled_jobs j on j.visit_id=v.id where j.run_id=${runId!}`;
+      await withdrawInvitation(sql, {
+        homeId: f.homeId,
+        invitationId: visit!.invitation_id,
+        actor: { kind: "guest", partyId: visit!.party_id },
+        expectedVisitId: visit!.id,
+        expectedStay: [visit!.arrival, visit!.departure],
+      });
+      await expect(
+        executeQueuedAgentRun(runId!, deps(new ScriptedModel([]), clock)),
+      ).rejects.toThrow("terminal failed");
+      expect(
+        await sql`select execution_attempt_count from runs where id=${runId!}`,
+      ).toEqual([{ execution_attempt_count: 0 }]);
+      expect(
+        await sql`select status from scheduled_jobs where visit_id=${visit!.id} and kind='reconfirm_chase'`,
+      ).toEqual([{ status: "cancelled" }]);
+      expect(
+        await sql`select id from notifications where visit_id=${visit!.id}`,
+      ).toEqual([]);
+    } finally {
+      await cleanup(f.homeId);
+    }
+  });
+
   it("claims queued and expired work once with bounded concurrency", async () => {
     const fixture = await seedHost();
     const clock = new FakeClock(new Date());
@@ -564,12 +899,9 @@ describe("durable agent queue", () => {
       );
       await sql`
         update public.runs
-        set status = 'running', queue_claimed_at = ${clock.now().toISOString()},
+        set status = 'running', queue_claimed_at = now(),
           queue_claim_token = ${randomUUID()}, execution_attempt_count = 1,
-          heartbeat_at = ${clock.now().toISOString()},
-          deadline_at = ${new Date(
-            clock.now().getTime() + 4 * 60 * 1_000,
-          ).toISOString()}
+          heartbeat_at = now(), deadline_at = now() + interval '4 minutes'
         where id = ${queued.runId}
       `;
 
@@ -618,6 +950,52 @@ function hostTask(
     rawMessage,
     locale: "en" as const,
   };
+}
+
+async function queuedSessions(
+  f: Awaited<ReturnType<typeof seedHost>>,
+  count: number,
+) {
+  const rows = await sql<{ id: string }[]>`
+    with inserted as (
+      insert into runs(home_id,session_id,task,status,payload,started_at,queue_available_at)
+      select ${f.homeId},'waiting-'||i,'host_capture','queued',${JSON.stringify(hostTask(f, "An invitation"))}::text::jsonb,
+        now()-interval '1 hour'+i*interval '1 second',now()-interval '11 minutes' from generate_series(1,${count}::int) i
+      returning id,started_at
+    ) select id from inserted order by started_at`;
+  return rows.map((r) => r.id);
+}
+
+async function queuedReminders(
+  f: Awaited<ReturnType<typeof seedHost>>,
+  clock: FakeClock,
+) {
+  for (let n = 0; n < 3; n++) {
+    await sql`with party as (
+      insert into parties(home_id,family_name,locale) values(${f.homeId},'Family','en') returning id
+    ), invitation as (
+      insert into invitations(home_id,host_id,party_id,raw_message)
+      select ${f.homeId},${f.hostId},id,'Family' from party returning id,party_id
+    ), visit as (
+      insert into visits(home_id,party_id,invitation_id,stay,adults,status,confirmed_at)
+      select ${f.homeId},party_id,id,daterange('2099-09-18'::date+${n}::int,'2099-09-19'::date+${n}::int,'[)'),2,'confirmed','2099-09-07' from invitation returning id
+    ) insert into scheduled_jobs(home_id,visit_id,kind,due_at,available_at)
+      select ${f.homeId},id,'reconfirm_chase','2099-09-15T07:00Z','2099-09-15T07:00Z' from visit`;
+  }
+  const jobs = await dispatchDueJobs(
+    sql,
+    clock,
+    {
+      enqueue: (task) =>
+        enqueueAgentTask(task, deps(new ScriptedModel([]), clock)),
+    },
+    f.homeId,
+  );
+  expect(jobs.map((j) => j.status)).toEqual(["queued", "queued", "queued"]);
+  const ids = jobs.map((j) => j.runId!);
+  await sql`update runs r set queue_available_at=now()-interval '660 seconds'+ (t.n-1)*interval '1 second'
+    from unnest(${ids}::uuid[]) with ordinality t(id,n) where t.id=r.id`;
+  return ids;
 }
 
 async function seedHost() {

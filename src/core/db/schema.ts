@@ -384,6 +384,10 @@ export const runs = pgTable("runs", {
     withTimezone: true,
     mode: "date",
   }),
+  lastDispatchedAt: timestamp("last_dispatched_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
   queueClaimedAt: timestamp("queue_claimed_at", {
     withTimezone: true,
     mode: "date",

@@ -8,7 +8,16 @@ import { createFixtureRequester } from "../tests/e2e/helpers/requester";
 import { loadGuestDeliveryFacts } from "../src/core/notifications/guest-outbox";
 import { randomUUID } from "node:crypto";
 import { requestsAnswer } from "../src/mcp/projections";
-import { closeDatabase } from "../src/core/db/client";
+import { closeDatabase, createDatabase } from "../src/core/db/client";
+import { SystemClock } from "../src/core/clock";
+import {
+  dispatchDueJobs,
+  noopJobScheduler,
+} from "../src/core/reconfirmation/jobs";
+import {
+  FIXTURE_ROOMS,
+  fixtureStay,
+} from "../src/test-support/fixture-household";
 import {
   submitStayRequest,
   withdrawStayRequest,
@@ -301,6 +310,151 @@ async function receipts() {
   }
 }
 
+async function reminderStats(db: Sql) {
+  const [row] = await db`
+    select sum(calls) as calls,
+      sum(calls) filter (where query ilike 'begin%') as begins,
+      sum(calls) filter (where query ilike 'commit%') as commits,
+      sum(calls) filter (where query ilike '%pg_advisory_xact_lock%') as locks,
+      sum(calls) filter (where query ilike '%update public.runs%' and query ilike '%deadline_at <= now()%') as recovery,
+      sum(calls) filter (where query ilike '%as actor_requests%') as usage,
+      sum(calls) filter (where query ilike '%select job.id from public.scheduled_jobs job%' and query ilike '%job.claim_token%') as current_checks,
+      sum(calls) filter (where query ilike '%select job.visit_id, visit.party_id%') as authority
+    from extensions.pg_stat_statements
+    where userid = 'layalga_web_runtime'::regrole and toplevel`;
+  return row!;
+}
+
+async function reminders() {
+  const { enqueueAgentTask } = await import("../src/agent/run-task");
+  const web = createDatabase(process.env.WEB_URL!);
+  const deps = {
+    db: web.db,
+    clock: new SystemClock(),
+    scheduler: noopJobScheduler,
+    appUrl: "http://127.0.0.1:3178",
+    locale: "en" as const,
+  };
+  async function sample(n: number) {
+    const now = new Date();
+    const h = await openHousehold({
+      rooms: FIXTURE_ROOMS.slice(0, 1),
+      parties: Array.from({ length: n }, (_, i) => ({
+        familyName: `Family ${i + 1}`,
+        preferredStay: fixtureStay(now, i, 1),
+      })),
+    });
+    const { db, homeId } = h;
+    try {
+      await db`
+        with inv as (
+          update public.invitations set status = 'converted' where home_id = ${homeId}
+          returning id, party_id, structured->'preferredStay' as dates
+        ), booked as (
+          insert into public.visits(home_id, party_id, invitation_id, adults, status, stay, confirmed_at)
+          select ${homeId}, party_id, id, 2, 'confirmed',
+            daterange((dates->>0)::date, (dates->>1)::date), now() - interval '1 day'
+          from inv returning id, stay
+        ), assigned as (
+          insert into public.visit_rooms(home_id, visit_id, room_id, stay)
+          select ${homeId}, id, ${h.roomIds[0]!}, stay from booked returning visit_id
+        )
+        insert into public.scheduled_jobs(home_id, visit_id, kind, due_at, available_at)
+        select ${homeId}, visit_id, 'reconfirm_chase', now() - interval '1 minute', now() - interval '1 minute'
+        from assigned`;
+
+      const before = await reminderStats(db);
+      const start = performance.now();
+      const results = await dispatchDueJobs(
+        web.db,
+        deps.clock,
+        {
+          enqueue: (task, options) => enqueueAgentTask(task, deps, options),
+        },
+        homeId,
+        noopJobScheduler,
+      );
+      const ms = +(performance.now() - start).toFixed(2);
+      const after = await reminderStats(db);
+      const delta = (key: string) => Number(after[key]) - Number(before[key]);
+
+      const links = await db<{ id: string; run_id: string }[]>`
+        select j.id, j.run_id from public.scheduled_jobs j
+        join public.runs r on r.id = j.run_id and r.home_id = j.home_id
+        join public.visits v on v.id = j.visit_id and v.home_id = j.home_id
+        join public.scheduled_jobs follow on follow.visit_id = v.id and follow.home_id = v.home_id
+        where j.home_id = ${homeId} and j.kind = 'reconfirm_chase' and j.status = 'running'
+          and j.attempt_count = 1 and j.claim_token is not null
+          and r.session_id = 'tick_' || j.id::text and r.task = 'tick' and r.status = 'queued'
+          and r.execution_attempt_count = 0 and r.queue_claim_token is null
+          and r.payload = jsonb_build_object('task', 'tick', 'homeId', j.home_id, 'jobId', j.id)
+          and v.status = 'reconfirm_pending' and follow.kind = 'reconfirm_escalate'
+          and follow.status = 'scheduled' and follow.external_ref is null
+          and follow.due_at = v.reconfirm_requested_at + interval '24 hours'`;
+      const runs = new Map(links.map((link) => [link.id, link.run_id]));
+      assert.equal(runs.size, n);
+      assert.equal(results.length, n);
+      assert.equal(new Set(results.map((r) => r.runId)).size, n);
+      for (const result of results) {
+        assert(result.status === "queued" && result.action === "chase");
+        assert(result.runId && runs.get(result.jobId) === result.runId);
+      }
+      const [totals] = await db`
+        select (select count(*)::int from public.runs where home_id = ${homeId}) as runs,
+          (select count(*)::int from public.scheduled_jobs where home_id = ${homeId}) as jobs,
+          (select count(*)::int from public.notifications where home_id = ${homeId}) as notifications`;
+      assert.deepEqual(totals, { runs: n, jobs: 2 * n, notifications: 0 });
+      return {
+        ms,
+        calls: delta("calls"),
+        links: runs.size,
+        begins: delta("begins"),
+        commits: delta("commits"),
+        locks: delta("locks"),
+        recovery: delta("recovery"),
+        usage: delta("usage"),
+        currentChecks: delta("current_checks"),
+        authority: delta("authority"),
+      };
+    } finally {
+      await h.close();
+    }
+  }
+
+  try {
+    const [role] = await web.sql`select current_user`;
+    assert.equal(role!.current_user, "layalga_web_runtime");
+    const batches = [];
+    for (const n of [1, 25]) {
+      await sample(n); // Discard one warm-up per size, then use five fresh homes.
+      const samples = [];
+      for (let i = 0; i < 5; i++) samples.push(await sample(n));
+      console.log(
+        JSON.stringify({
+          n,
+          median: median(samples.map((s) => s.ms)),
+          samples,
+        }),
+      );
+      batches.push({ n, samples });
+    }
+    for (const { n, samples } of batches) {
+      for (const s of samples) {
+        if (baseline) assert.equal(s.calls, n === 1 ? 37 : 730);
+        else assert(s.calls > 0 && s.calls <= (n === 1 ? 32 : 605));
+        assert.equal(s.begins, s.commits);
+        assert.equal(s.locks, 3 * n);
+        assert.equal(s.recovery, baseline ? 2 * (n + 1) : 2);
+        assert.equal(s.usage, baseline ? n : 0);
+        assert.equal(s.currentChecks, 2 * n);
+        assert.equal(s.authority, n);
+      }
+    }
+  } finally {
+    await web.sql.end();
+  }
+}
+
 async function main() {
   assert.equal(process.env.MEASURE_LOCAL, "1");
   for (const target of [process.env.DATABASE_URL, process.env.WEB_URL]) {
@@ -310,6 +464,8 @@ async function main() {
   }
   assert.equal(process.env.NEXT_PUBLIC_SUPABASE_URL, "http://127.0.0.1:56621");
   switch (process.argv[2]) {
+    case "reminders":
+      return reminders();
     case "receipts":
       return receipts();
     case "delivery":

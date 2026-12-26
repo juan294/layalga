@@ -21,6 +21,9 @@ Private checks and the disposable stack receipt live under `docs/agents/perf-264
 - Phase 6. Locking a host for update while a decision writer held its source produced a PostgreSQL wait cycle. The answer's foreign key needed key-share access. Use `FOR NO KEY UPDATE` on that host after the shared advisory lock at `src/core/notifications/host-email-settings.ts:6-19`. The decision can finish first and suppress delivery. No locks remain while waiting for the provider.
 - Phase 6. Use `exhausted` with `ObsoleteNotification` so retired messages never match a legacy retry. A first delivery due at source creation precedes a later retry. The withdrawal test now verifies both actual recipients and terminal states. A test proxy initially used the wrong transaction overload. Type it with the real callback.
 - Phase 6. The original sender and Today could both surface a prior escalation after rescheduling the same visit. Review reproduced two calls and an obsolete warning. Require a notification from the current reconfirmation cycle in both reads, stop at household-local departure and verify that the cancellation fixture is eligible before cancelling it. Review also required contention before reservation. Added the blocked two-session case alongside the late-receipt case.
+- Phase 7. A live lease fixture used a fixed September date for operational time. At the December database clock it was months past expiry. Set the claim and four-minute deadline from PostgreSQL while leaving the household clock in September. The first delivery fixture lacked a notification step, then tried to read a link cleared at completion. Use the existing scripted tick model and match completed runs by persisted job ID.
+- Phase 7. Two separate attempts can use the same run ID. The first repair read the job claim too late. A lost authority read left work waiting for the ten-minute job lease. A second reproduction let an earlier execution release a failed replacement within the same job claim. Return the linked token and execution count in the existing worker claim. Require both at failure release and lock the failed row. The focused typecheck also caught a string in a test connection option. The corrected boolean passed.
+- Phase 7. The first review run returned no report. A fresh reviewer found a worker could claim a committed run before its job link existed and a standalone restart could reuse both claim token and execution count. Both tests failed on `4903953c`. Move the same link update into admission for both runtime clients. Include the precise database availability timestamp in the release check. The fallback link is for injected enqueuers that own persistence. They cannot provide that atomicity unless they use the transaction callback.
 
 ## Phase 1. Searches and unfinished questions
 
@@ -214,3 +217,67 @@ Base `8207cf3`. The interactions worker owned Today and host guidance. The durab
 - Quality review confirmed separate handling of provider and persistence failures. Two mutations each produced two calls instead of one, first when treating a timeout as a rejection and then when removing the reconfirmation-cycle filter. Restoring each condition passed its regression. The final focused run passed 137 tests in ten files.
 
 - [x] Phase 6 gate. Bootstrap, typecheck, lint, 1,918 tests, 1,393 unit coverage tests, 128 browser cases (120 Chromium and 8 mobile WebKit), build, agent bundle and 10 local probe steps passed in order. Unit coverage was 57.71% statements, 55.33% branches, 59.56% functions and 58.91% lines. The private dispatch record validated. Continue with queue dispatch and reminder recovery.
+
+## Phase 7. Queue dispatch and reminder preparation
+
+Base `c02abcb`. The durability worker owned the preparation path, worker retries and their tests. The interactions worker owned the measurement script. The coordinator owned selection, migration, database and process checks, review repairs and integration. The independent reviewer approved source tree `33f19e1fcec8bff4166a145ca2e7ae2ac73ff90e` after both corrections.
+
+- Before the change the two oldest runs took both places four times. `src/agent/queue.ts:43-86` ranks one eligible head per session, skips locked or recently selected heads and stamps at most four, two on a scheduled pass. A thrown transport and a rejecting worker behind the accepting wrapper each produced 1 and 2, then 3, then two empty selections in four immediate passes. All three still had zero worker attempts and a 660-second wait kept health degraded. The historical `claimedRunIds` response includes refused handoffs.
+- Tests at `src/agent/queue.test.ts:463-789` covered a clock in 2001 and 2099, a locked head with waiting siblings, concurrent selectors, a stale running owner with no availability, future work, three exhausted attempts, malformed input, a direct request ahead of waiting work and a cancelled visit. A delayed invalidation at `src/agent/queue.ts:93-114` changed zero rows after either restart, a payload correction or a changed dispatch timestamp. The actual capture retry refused the invalid payload before repair.
+- `src/core/reconfirmation/jobs.ts:213-292` sweeps the requested scope once. Only matching prepared ticks skip that work at `src/agent/run-task.ts:119-146`. Admission retains the home lock. The transaction at `src/agent/run-task.ts:866-876` now saves the link before the run becomes visible. A lost job lease rolled back the run. The web and agent sessions at `src/core/reconfirmation/jobs.test.ts:242-384` verified one-minute and five-minute retries, third-failure quarantine and no fourth attempt. The standalone restart preserved its own delay. The worker holds its job and execution identities from `src/agent/run-task.ts:633-645` and releases only the same failed attempt at `src/core/reconfirmation/jobs.ts:614-642`.
+- Applied `supabase/migrations/20261226000300_run_dispatch_time.sql:1-2` to five prior states. Existing rows retained their status with a null marker. The web role stamped two rows and the agent read two. Grants, enabled RLS, two policies and 30 default ACL entries were unchanged. The two previous-version suites passed all 35 tests. The clean reset applied 41 migrations. Ship additive migrations before readers. Retire old dispatchers before relying on fair selection. A rollback must keep the compatible phase 6 host sender.
+- Reuse review retained one linking operation and the existing scripted model. Quality review checked the stale release and restart tests. Two mutations disabled the 30-second exclusion and moved linkage out of the transaction. The first repeated recent handoffs. The second left an orphan and a stuck job. The four tests passed on restoration. Efficiency review retained the original bounds and indexes. The final focused run passed 92 tests across eight files.
+
+### Queue timing and recovery
+
+The web role ran `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on the actual selector after analyzing the fixture, with one warm-up per size. Tied rows used ID order. A separate drain added one new session between each pair of simulated minute ticks. The disposable fixture advanced only prior handoff timestamps. Call time includes the database round trip and a refusing executor.
+
+| Runs / sessions | Five database times in ms | Median call ms | Passes to select every original head |
+| --- | --- | ---: | ---: |
+| 3 / 3 | 0.130, 0.113, 0.094, 0.110, 0.125 | 1.76 | 2 |
+| 25 / 25 | 0.155, 0.157, 0.138, 0.277, 0.172 | 1.73 | 13 |
+| 25 / 20 | 0.156, 0.140, 0.171, 0.140, 0.161 | 1.79 | 10 |
+| 1,000 / 900 | 2.298, 2.114, 2.170, 2.115, 2.153 | 3.83 | 450 |
+
+Small plans used sequential scans. The 1,000-run plan also used the existing status and ID indexes. All sorts stayed in memory. After heads 899 and 900, heads 1 and 2 retried, then the first new arrival and head 3. No worker attempts or original availability changes occurred. See `p7perf2` and the private plans and progression logs.
+
+### Reminder preparation
+
+Run `pnpm exec tsx scripts/measure-booking.ts reminders` on this branch and the identical probe with `--baseline` on a clean export of `c02abcb`. Use the earlier local fixture settings, with no worker or external scheduler. `scripts/measure-booking.ts:313-455` discards one warm-up, then prepares one home per sample with disjoint confirmed stays. Counts include transaction control. These final pairs supersede earlier measurements before the linkage repair.
+
+| Order | Jobs | SQL | Five preparation times in ms | Median ms |
+| --- | ---: | ---: | --- | ---: |
+| Old first | 1 | 37 | 24.31, 29.77, 28.39, 20.71, 23.89 | 24.31 |
+| Old first | 25 | 730 | 423.38, 377.46, 584.1, 508.11, 474.16 | 474.16 |
+| New second | 1 | 32 | 19.91, 21.09, 28.76, 21.49, 23.31 | 21.49 |
+| New second | 25 | 605 | 479.08, 505.86, 488.03, 541.82, 586.54 | 505.86 |
+| New first | 1 | 32 | 40.64, 44.52, 45.33, 40.39, 40.44 | 40.64 |
+| New first | 25 | 605 | 506.39, 487.23, 420.22, 572.67, 488.43 | 488.43 |
+| Old second | 1 | 37 | 29.9, 27.58, 39.26, 29.32, 26.78 | 29.32 |
+| Old second | 25 | 730 | 810.93, 744.15, 729.19, 806.44, 642 | 744.15 |
+
+Both orders removed 125 of 730 statements for 25 jobs. Recovery updates fell from 52 to two and usage aggregates from 25 to zero. Each batch kept 25 links and follow-ups, 75 advisory locks, 50 job checks and 25 authority checks. No notifications fired during preparation. Timing moved in opposite directions between orders at both sizes, so the SQL reduction is the reliable result.
+
+A separate local Next.js development server ran the authenticated tick with the web role, scripted model, email off and no external scheduler. An unauthenticated GET returned 401. I killed the dispatch process after two committed stamps, before the callback. A fresh tick handled the third job. Aging the stamps by one database minute let the next tick finish the original two. The three IDs survived with one attempt and one notification each. The two requests used 38 and 67 statements. With fresh data the actual route used 63 statements for one job (97.65 ms), then 689 to prepare 25 and complete two (771.26 ms). Eleven further pairs used 67 each. The last job used 38. All 25 finished once over 13 passes. These measurements include dependency setup, worker execution and the mail checks. See `p7actual.tick`.
+
+### Local results against the audit
+
+| Finding | Earlier behavior | Verified change |
+| --- | --- | --- |
+| F1. Invitation correction | 59,053 uploaded bytes, median 2,142 ms | 1,000 bytes and 311 ms on the 256 kbit/s uplink. The 1,620,283-byte failure now returns HTTP 200. |
+| F2. First view | 694,024 bytes cold and 3,895 ms to readiness | Phase 3 measured 426,530 bytes and 2,525 ms. With the phase 4 recovery worker the cold median was 428,073 bytes. One matched warm repeat added 17 ms to readiness. |
+| F3. My visits | 305 statements for 100 invitations with contacts | Five statements and the same visible rows. Local HTTP medians were 115.59 and 34.60 ms. Small samples varied in both directions. |
+| F4. Confirmation | 54 calls and 2,199.31 ms with injected database delay | 46 calls and 1,891.65 ms. Replay still used five calls. |
+| F5. Data volume | 1,000 delivery rows and up to 200 receipts fetched for short lists | 50 delivery rows, 20 chat rows and 21 for the assistant's 20 plus overflow. All 200 web links remained. |
+| F6. Lost replies | Unapplied decisions, erased edits, lost one-time results and zero successful offline reloads in three tests | Saved decisions have a bounded retry. New edits stayed visible. All three one-time results survived simulated server loss. All three controlled reloads showed recovery guidance. |
+| F7. Background work | A third session waited through four passes. A late email failure could overwrite success. Preparing 25 jobs used 730 calls. | The third session was selected on pass two. A late failure cannot undo the newer result. The same batch used 605 calls. |
+
+These are matched local experiments from the phases above. They do not predict hosted costs, network quality or device speed. Recovery guidance needs a previously controlled page. Unsaved input stays in the open form and can be lost on reload. A disconnected browser cannot confirm a booking, deliver email or complete sign-in. Deferred local writes and general background replay remain outside this implementation. Live identity providers, actual radios, hosted schedulers and provider delivery were outside the local checks.
+
+- [x] Phase 7 gate. Bootstrap, typecheck, lint, 1,944 tests, 1,395 unit coverage tests, 128 browser cases (120 Chromium and 8 mobile WebKit), build, agent bundle and 10 local probe steps passed in order. Unit coverage was 57.65% statements, 55.06% branches, 59.62% functions and 58.84% lines. The private dispatch record validated. The only lint warning remained the unused directive at `src/agent/test-support/interrupted-model.ts:11`.
+
+### Integration and resource record
+
+All seven phases are accepted for the requested local integration. The phase commits before this one are `beb3637`, `e247e3f`, `74a12ce`, `7c774e6`, `8207cf3` and `c02abcb` in order. Each committed tree differed from its tested source only by this record. The final gate used the source tree above with the same isolated database and port overrides. The integration checkout remained clean at `2647fd2` during verification. The local finish is a fast-forward to the commit containing this record, followed by removal of the temporary worktree and branch. The exact commit and post-merge checks go in the private receipt.
+
+At 21:23 Madrid time on 26 December 2026 I rechecked the daemon, labels, recorded workdir, network, volume identities, mounts and consumers. Scoped disposal removed the 12 containers, network and three volumes for `layalgaperf2647`. All owned ports were free. The primary database volume remained present. I removed 15 disposable comparison and mutation directories after saving the probes and evidence. No external operation or release is included.

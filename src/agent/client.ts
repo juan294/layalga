@@ -11,7 +11,11 @@ import { enqueueAgentTask, type RunAgentDeps } from "./run-task";
 import type { AgentTask, RunResult } from "./task";
 import type { AgentRunAccepted } from "./runtime/async-execution";
 import { runtimeDeps } from "./runtime/deps";
-import { LocalAgentClient, type AgentClient } from "./runtime/local";
+import {
+  LocalAgentClient,
+  type AgentClient,
+  type EnqueueOptions,
+} from "./runtime/local";
 import type { ExecuteAgentRunRequest } from "./runtime/request";
 import { parseServerEnvironment } from "@/lib/server/env";
 
@@ -21,17 +25,14 @@ interface AgentCoreClientOptions {
   scheduleDispatch?: (work: () => Promise<void>) => void;
   invoke?: AgentCoreInvoke;
   depsForTask?: (task: AgentTask) => Promise<RunAgentDeps>;
-  persist?: (task: AgentTask, deps: RunAgentDeps) => Promise<RunResult>;
+  persist?: typeof enqueueAgentTask;
 }
 
 export class AgentCoreClient implements AgentClient {
   private readonly scheduleDispatch?: AgentCoreClientOptions["scheduleDispatch"];
   private readonly invoke: AgentCoreInvoke;
   private readonly depsForTask: (task: AgentTask) => Promise<RunAgentDeps>;
-  private readonly persist: (
-    task: AgentTask,
-    deps: RunAgentDeps,
-  ) => Promise<RunResult>;
+  private readonly persist: typeof enqueueAgentTask;
 
   constructor(
     runtimeArn: string,
@@ -50,9 +51,13 @@ export class AgentCoreClient implements AgentClient {
 
   async enqueue(
     payload: AgentTask,
-    options: { opportunistic?: boolean } = {},
+    options: EnqueueOptions = {},
   ): Promise<RunResult> {
-    const result = await this.persist(payload, await this.depsForTask(payload));
+    const result = await this.persist(
+      payload,
+      await this.depsForTask(payload),
+      options.preparation,
+    );
     if (result.status === "queued" && options.opportunistic !== false) {
       const dispatch = async () => {
         try {

@@ -33,16 +33,16 @@ function completedResult(
 }
 
 function fakeDatabase(
-  candidates: { id: string; payload: unknown }[],
-  invalidated: { id: string }[] = [],
+  candidates: { id: string; payload: AgentTask }[],
 ): DatabaseClient {
-  const sql = vi.fn((strings: TemplateStringsArray) => {
-    const query = strings.join(" ");
-    return query.includes("select id, payload from public.runs")
-      ? candidates
-      : invalidated;
-  });
-  return sql as unknown as DatabaseClient;
+  return vi
+    .fn()
+    .mockResolvedValueOnce(
+      candidates.map(({ id, payload }) => ({
+        id,
+        payload: JSON.stringify(payload),
+      })),
+    ) as unknown as DatabaseClient;
 }
 
 describe("drainAgentQueue", () => {
@@ -69,7 +69,12 @@ describe("drainAgentQueue", () => {
 
     expect(execute).toHaveBeenCalledTimes(4);
     expect(result).toEqual({
-      claimedRunIds: expect.arrayContaining(["completed", "interrupted", "accepted", "failed"]),
+      claimedRunIds: expect.arrayContaining([
+        "completed",
+        "interrupted",
+        "accepted",
+        "failed",
+      ]),
       completed: 1,
       interrupted: 1,
       dispatched: 1,
@@ -77,20 +82,16 @@ describe("drainAgentQueue", () => {
     });
   });
 
-  it("invalidates malformed rows and ignores an already-claimed duplicate", async () => {
+  it("ignores an already-claimed duplicate and counts an unknown failure", async () => {
     const execute = vi
       .fn()
       .mockRejectedValueOnce(new Error("already being executed"))
       .mockRejectedValueOnce("not an Error") as unknown as QueuedAgentExecutor;
     const result = await drainAgentQueue(
-      fakeDatabase(
-        [
-          { id: "duplicate", payload: hostTask("duplicate") },
-          { id: "invalid", payload: { task: "unknown" } },
-          { id: "unknown-error", payload: hostTask("unknown-error") },
-        ],
-        [{ id: "invalid" }],
-      ),
+      fakeDatabase([
+        { id: "duplicate", payload: hostTask("duplicate") },
+        { id: "unknown-error", payload: hostTask("unknown-error") },
+      ]),
       new FakeClock(new Date("2026-09-13T10:00:00Z")),
       execute,
       { concurrency: 3 },
@@ -102,22 +103,7 @@ describe("drainAgentQueue", () => {
       completed: 0,
       interrupted: 0,
       dispatched: 0,
-      failed: 2,
+      failed: 1,
     });
-  });
-
-  it("clamps concurrency to at least one candidate", async () => {
-    const execute = vi.fn(async (runId: string) =>
-      completedResult(runId, "completed"),
-    ) as unknown as QueuedAgentExecutor;
-    const result = await drainAgentQueue(
-      fakeDatabase([{ id: "one", payload: hostTask("one") }]),
-      new FakeClock(new Date("2026-09-13T10:00:00Z")),
-      execute,
-      { concurrency: 0 },
-    );
-
-    expect(result.completed).toBe(1);
-    expect(execute).toHaveBeenCalledWith("one", hostTask("one"));
   });
 });

@@ -1,16 +1,23 @@
 import { after } from "next/server";
 
+import type { TickPreparation } from "@/core/reconfirmation/jobs";
+
 import { enqueueAgentTask, executeQueuedAgentRun } from "../queue";
 import { runAgentTask } from "../run-task";
 import type { AgentTask, RunResult } from "../task";
 import type { AgentRunAccepted } from "./async-execution";
 import { localRuntimeDeps } from "./local-deps";
 
+export interface EnqueueOptions {
+  opportunistic?: boolean;
+  preparation?: TickPreparation;
+}
+
 export interface AgentClient {
   run(payload: AgentTask): Promise<RunResult>;
   enqueue(
     payload: AgentTask,
-    options?: { opportunistic?: boolean },
+    options?: EnqueueOptions,
   ): Promise<RunResult>;
   executeQueued(
     runId: string,
@@ -28,10 +35,10 @@ export class LocalAgentClient implements AgentClient {
 
   async enqueue(
     payload: AgentTask,
-    options: { opportunistic?: boolean } = {},
+    options: EnqueueOptions = {},
   ): Promise<RunResult> {
     const deps = await localRuntimeDeps(payload, { executionRuntime: "local" });
-    const result = await enqueueAgentTask(payload, deps);
+    const result = await enqueueAgentTask(payload, deps, options.preparation);
     if (result.status === "queued" && options.opportunistic !== false) {
       after(() =>
         executeQueuedAgentRun(result.runId, deps).catch((error: unknown) => {
