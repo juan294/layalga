@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres, { type Sql } from "postgres";
 
-import { isLoopbackDatabase } from "./connection-target";
+import { connectionTarget, isLoopbackDatabase } from "./connection-target";
 import * as schema from "./schema";
 
 export function createDatabase(connectionString: string) {
@@ -61,14 +61,14 @@ export function validateRuntimeDatabaseUrl(connectionString: string): string {
     throw new Error("DATABASE_URL must be a PostgreSQL URL");
   }
 
-  let username: string;
   try {
-    username = decodeURIComponent(url.username).toLowerCase();
+    decodeURIComponent(url.username);
   } catch {
     throw new Error("DATABASE_URL must contain a valid PostgreSQL username");
   }
-  const ownerRole = username === "postgres" || username.startsWith("postgres.");
-  // The hosts postgres.js connects to: a host query parameter overrides the URL.
+  // The user and hosts postgres.js connects with: query parameters override the URL.
+  const user = connectionTarget(connectionString).user.toLowerCase();
+  const ownerRole = user === "postgres" || user.startsWith("postgres.");
   if (ownerRole && !isLoopbackDatabase(connectionString)) {
     throw new Error(
       "DATABASE_URL must use a dedicated non-owner role for remote runtime access",

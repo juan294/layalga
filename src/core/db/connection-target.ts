@@ -3,8 +3,8 @@ import postgres from "postgres";
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 /**
- * The hosts and user that postgres.js connects with. A `host` query
- * parameter overrides the host of the URL, so the URL alone is not proof.
+ * The hosts and user that postgres.js connects with. A `host` or `user` query
+ * parameter overrides that part of the URL, so the URL alone is not proof.
  * Building the client opens no connection.
  */
 export function connectionTarget(databaseUrl: string): {

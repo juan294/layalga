@@ -55,6 +55,19 @@ describe("runtime database credentials", () => {
     ).not.toThrow();
   });
 
+  it("judges the user that postgres.js connects as, not the URL username", () => {
+    // From postgres.js 4.3.0, a user query parameter replaces the username.
+    const remote = "postgresql://layalga_web:secret@db.example.test/postgres";
+    for (const owner of ["postgres.project-ref", "postgres", "POSTGRES"]) {
+      expect(() =>
+        validateRuntimeDatabaseUrl(`${remote}?user=${owner}`),
+      ).toThrow("dedicated non-owner role");
+    }
+    expect(() =>
+      validateRuntimeDatabaseUrl(`${remote}?user=layalga_agent`),
+    ).not.toThrow();
+  });
+
   it("rejects non-PostgreSQL URLs", () => {
     expect(() =>
       validateRuntimeDatabaseUrl("https://layalga_web:secret@example.test"),

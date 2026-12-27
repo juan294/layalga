@@ -4,6 +4,17 @@ All notable changes to L’Ayalga are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- The check that stops the app from running as the database owner now reads the user that postgres.js connects as. From postgres.js 4.3.0, a `user` parameter in the database URL replaces the username, and the check read only the username.
+- Updated Fastify 5.12.8 to 5.12.10, two security releases. The AgentCore bundle of v2.7.0 already contains 5.12.10.
+
+### Changed
+
+- Updated runtime dependencies: Strands Agents SDK 1.28.0 to 1.30.0, the AWS SDK clients 3.1184.0 to 3.1197.0, postgres.js 4.2.0 to 4.3.0, `@supabase/supabase-js` 2.120.0 to 2.121.0, `next-intl` 4.16.3 to 4.17.5 and `jose` 6.2.19 to 6.3.1.
+- Updated `@modelcontextprotocol/server` 2.3.0 to 2.6.0. `package.json` and the override now name the same version. An invalid `initialize` or `tools/list` request from a connected assistant now gets the error code -32602 instead of -32603. Tool calls are unchanged.
+- Updated development tools (`@modelcontextprotocol/client` 2.6.0, Playwright 1.66.1, Prettier 3.10.3, `tsx` 4.23.16 and type packages) and the CodeQL action 4.39.7.
+
 ## [2.7.0] - 2026-12-27
 
 Faster stay searches, recovery after a lost connection or a lost reply, safer host email alerts and security updates. Three migrations, which only add columns and allowed status values: `20261226000100_guest_verification_recovery.sql`, `20261226000200_host_ping_attempts.sql` and `20261226000300_run_dispatch_time.sql`. Apply them before the web app deploys. The AgentCore bundle changes, so this release deploys it.
