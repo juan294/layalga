@@ -4,20 +4,44 @@ All notable changes to L’Ayalga are documented in this file.
 
 ## [Unreleased]
 
-### Security
+## [2.7.0] - 2026-12-27
 
-- Removed the unused optional `@tobilu/qmd` tree from the lockfile, with `better-sqlite3`, which only it had brought in. `@tobilu/qmd` is an optional peer of the Strands SDK for a local search feature that nothing here imports, and it carried `node-llama-cpp`, `cmake-js`, `tar` and `simple-git`.
-- Raised `minimatch` to 11.0.12, `cross-spawn` to 7.1.2 and `ws` to 8.23.2 for published advisories.
+Faster stay searches, recovery after a lost connection or a lost reply, safer host email alerts and security updates. Three migrations, which only add columns and allowed status values: `20261226000100_guest_verification_recovery.sql`, `20261226000200_host_ping_attempts.sql` and `20261226000300_run_dispatch_time.sql`. Apply them before the web app deploys. The AgentCore bundle changes, so this release deploys it.
+
+Older versions run on the new schema but do not continue the new email retry states. After a rollback, a host alert that waited for a retry is not sent; the item stays visible on **Today**.
+
+### Added
+
+- **Check result** after a lost reply. A guest who confirms an email address or cancels, and a host who creates a calendar link, can ask the open page what was saved. The check never repeats the action. Guests can check for 15 minutes. A host gets the same private calendar link while the page stays open.
+- A host can retry their own saved decision when its processing never started, up to three attempts. Other hosts see its progress. When the result is unclear, the card gives a reference and asks for a review instead of offering a retry.
+- A **Connection lost** page in English and Spanish for browsers that opened the site before. A small service worker (`/connection.js`) serves it only when a page cannot load. It stores no pages and sends nothing when the connection returns. An unsent draft is still lost on reload.
+- **Today** warns a host when an alert email may not have arrived.
 
 ### Changed
 
-- Updated runtime dependencies: Next.js 16.4.6 to 16.5.0, Strands Agents SDK 1.26.0 to 1.28.0, `bedrock-agentcore` 0.4.7 to 0.6.0, the AWS SDK clients 3.1175.0 to 3.1184.0, postgres.js 4.1.1 to 4.2.0, `@modelcontextprotocol/server` 2.3.0 to 2.4.0, `jose` 6.2.10 to 6.2.19, `@supabase/supabase-js` 2.119.2 to 2.120.0 and `next-intl` 4.15.3 to 4.16.3. The AgentCore bundle changes, so the next release must deploy it.
-- Updated development tools (`@modelcontextprotocol/client` 2.5.0, Playwright 1.65.2, Prettier 3.10.2, `eslint-config-prettier` 10.2.0, `eslint-config-next` 16.5.1 and type packages) and the `setup-node` and CodeQL actions.
+- A repeat stay search sends only the new dates and guest counts, not the previous answer. In a local test on a slow connection, a search after 90 results uploaded 1,000 bytes instead of 59,053 and answered in 0.3 seconds instead of 2.1. A search after 90 results with long room descriptions failed before and now works.
+- Forms keep the entered text when a save is slow or fails. After ten seconds they offer a way to check the saved record in a new tab.
+- Invitation pages load one seasonal picture instead of four, and **My visits** needs 5 database statements instead of up to 305 for 100 invitations.
+- Host alert emails are tried again after 5 minutes and then after 10 more, at most three attempts, and only when the provider did not accept the message. When the provider may have accepted it, there is no automatic retry, so a host does not get the same alert twice. The sender checks the email setting, the address and the request again just before it sends.
+- Waiting agent work no longer stays behind two older runs that cannot start: the queue selects the same run at most once every 30 seconds.
+- Updated runtime dependencies: Next.js 16.4.6 to 16.5.3, Strands Agents SDK 1.26.0 to 1.28.0, `bedrock-agentcore` 0.4.7 to 0.6.0, the AWS SDK clients 3.1175.0 to 3.1184.0, postgres.js 4.1.1 to 4.2.0, `jose` 6.2.10 to 6.2.19, `@supabase/supabase-js` 2.119.2 to 2.120.0 and `next-intl` 4.15.3 to 4.16.3. `@modelcontextprotocol/server` stays at 2.3.0.
+- Updated development tools (`@modelcontextprotocol/client` 2.5.0, Playwright 1.65.2, Prettier 3.10.2, `eslint-config-prettier` 10.2.0, `eslint-config-next` 16.5.3 and type packages) and the `setup-node` and CodeQL actions.
 
 ### Fixed
 
 - A worker that lost its lease on a run no longer releases the host decision, or fails the scheduled job, that the new owner of the run holds.
 - A run that fails its authority check, before the agent starts, now releases its host decision or scheduled job at once.
+- A reminder job and its agent run are now linked in one transaction, so a run cannot start before its job knows about it.
+- A temporary fault or rate limit in the sign-in service no longer looks like a sign-out.
+- A guest action applies only to the invitation shown on the page, also when another tab opened a different invitation.
+- The seasonal picture follows the household's date, not the server's time zone.
+
+### Security
+
+- Updated Next.js to 16.5.3. Version 16.5.2 fixed eight advisories, five of them high severity, that cover 16.0.0 to 16.5.1.
+- Raised `vite` to 8.2.6 (GHSA-p4f5-76q4-ffq7, critical, development only) and `semver` 6 to 6.3.2 (GHSA-rfgr-cjwv-66j6).
+- Removed the unused optional `@tobilu/qmd` tree from the lockfile, with `better-sqlite3`, which only it had brought in. `@tobilu/qmd` is an optional peer of the Strands SDK for a local search feature that nothing here imports, and it carried `node-llama-cpp`, `cmake-js`, `tar` and `simple-git`.
+- Raised `minimatch` to 11.0.12, `cross-spawn` to 7.1.2 and `ws` to 8.23.2 for published advisories.
 
 ## [2.6.0] - 2026-11-27
 
