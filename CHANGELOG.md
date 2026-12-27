@@ -44,6 +44,16 @@ Effects of the upgrade: a saved decision that v2.6.0 shows with a retry button c
 - Removed the unused optional `@tobilu/qmd` tree from the lockfile, with `better-sqlite3`, which only it had brought in. `@tobilu/qmd` is an optional peer of the Strands SDK for a local search feature that nothing here imports, and it carried `node-llama-cpp`, `cmake-js`, `tar` and `simple-git`.
 - Raised `minimatch` to 11.0.12, `cross-spawn` to 7.1.2 and `ws` to 8.23.2 for published advisories.
 
+### Known issues
+
+Accepted by the product owner on 2026-12-27 for repair in a later release.
+
+- S3: when the agent stops partway through a host's decision, the card asks for a review and offers no retry, because a retry could apply the decision twice. The guest's conversation can stay paused and reject new messages. The host then cancels the invitation, which releases its rooms, and creates a new one. The [runtime runbook](docs/release/runtime-database-and-identity.md) has the operator steps.
+- S3: when the database fails just before the agent starts on a host's decision, the card asks for a review although a retry would be safe.
+- S4: a retry that the host leaves unused for more than 30 days changes to a review, because data retention empties the old run.
+- S4: after a rollback of the web app only, a run that the older version claimed before its job link was saved waits for its ten-minute lease before it continues.
+- S4: after a full rollback, v2.6.0 can offer a retry again for a decision under review. Follow the operator steps before a rollback.
+
 ## [2.6.0] - 2026-11-27
 
 Read-only access for connected assistants, shipped switched off, plus two fixes. One migration: `20261125000100_assistant_access.sql`. The AgentCore bundle changes, so this release deploys it: it gets the dependency updates, the database host check and the `LeaseLostError` name.
