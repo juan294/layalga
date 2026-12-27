@@ -56,7 +56,11 @@ describe("guest email actions", () => {
   });
   it("requires explicit consent and does not enroll on a blank form", async () => {
     await expect(
-      saveGuestEmail({ kind: "session" }, "en", new FormData()),
+      saveGuestEmail(
+        { kind: "session", invitationId: "invitation" },
+        "en",
+        new FormData(),
+      ),
     ).rejects.toThrow("email=invalid");
     expect(mocks.register).not.toHaveBeenCalled();
   });
@@ -118,7 +122,11 @@ describe("guest email actions", () => {
     const form = new FormData();
     form.set("operation", "disable");
     await expect(
-      saveGuestEmail({ kind: "session" }, "en", form),
+      saveGuestEmail(
+        { kind: "session", invitationId: "invitation" },
+        "en",
+        form,
+      ),
     ).rejects.toThrow("redirect:/en/guest/email-status");
     expect(mocks.disable).toHaveBeenCalledWith(
       "db",
@@ -136,7 +144,11 @@ describe("guest email actions", () => {
     form.set("email", "new@example.com");
     form.set("consent", "on");
     await expect(
-      saveGuestEmail({ kind: "session" }, "en", form),
+      saveGuestEmail(
+        { kind: "session", invitationId: "invitation" },
+        "en",
+        form,
+      ),
     ).rejects.toThrow("redirect:/en/guest/email-status?state=unverified");
     expect(mocks.deleteCookie).toHaveBeenCalledWith("email-cookie");
   });
@@ -148,6 +160,37 @@ describe("guest email actions", () => {
       "redirect:/es/guest/verify?invalid=1",
     );
     expect(mocks.session).not.toHaveBeenCalled();
+  });
+  it("rejects malformed attempts before reading or setting a cookie", async () => {
+    const form = new FormData();
+    form.set("capability", "verification");
+    form.set("attempt", "short");
+    await expect(confirmGuestEmail("es", form)).rejects.toThrow(
+      "redirect:/es/guest/verify?invalid=1",
+    );
+    expect(mocks.verify).not.toHaveBeenCalled();
+    expect(mocks.session).not.toHaveBeenCalled();
+  });
+  it("keeps the form open after a failed cookie exchange or a check that has no match", async () => {
+    const form = new FormData();
+    form.set("capability", "verification");
+    const attempt = "ab".repeat(32);
+    form.set("attempt", attempt);
+    mocks.verify
+      .mockResolvedValueOnce({ capability: "same-return", locale: "en" })
+      .mockResolvedValueOnce(null);
+    mocks.session.mockResolvedValueOnce(null);
+    await expect(confirmGuestEmail("en", form)).resolves.toBeUndefined();
+    form.set("checkResult", "1");
+    await expect(confirmGuestEmail("en", form)).resolves.toBeUndefined();
+    expect(mocks.verify).toHaveBeenLastCalledWith(
+      "db",
+      "verification",
+      expect.anything(),
+      undefined,
+      { mode: "check", attempt },
+    );
+    expect(mocks.session).toHaveBeenCalledTimes(1);
   });
   it("POST verification establishes a session and never reconfirms a booking", async () => {
     mocks.verify.mockResolvedValue({

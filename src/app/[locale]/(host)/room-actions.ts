@@ -209,13 +209,15 @@ export async function applyRoomProposalAction(
   const proposalId = z.uuid().safeParse(formData.get("proposalId"));
   if (!proposalId.success) return { status: "error", error: "invalid" };
   try {
-    await applyRoomActionProposal(getDatabaseConnection().db, {
+    const changed = await applyRoomActionProposal(getDatabaseConnection().db, {
       homeId: host.homeId,
       hostId: host.id,
       proposalId: proposalId.data,
     });
     revalidatePath(`/${locale}/rooms`);
-    return { status: "saved" };
+    return changed
+      ? { status: "saved" }
+      : { status: "error", error: "conflict" };
   } catch (error) {
     reportActionError("room_proposal_apply_failed", error);
     return roomActionFailure(error);
@@ -230,13 +232,18 @@ export async function dismissRoomProposalAction(
   const proposalId = z.uuid().safeParse(formData.get("proposalId"));
   if (!proposalId.success) return { status: "error", error: "invalid" };
   try {
-    await dismissRoomActionProposal(getDatabaseConnection().db, {
-      homeId: host.homeId,
-      hostId: host.id,
-      proposalId: proposalId.data,
-    });
+    const changed = await dismissRoomActionProposal(
+      getDatabaseConnection().db,
+      {
+        homeId: host.homeId,
+        hostId: host.id,
+        proposalId: proposalId.data,
+      },
+    );
     revalidatePath(`/${locale}/rooms`);
-    return { status: "saved" };
+    return changed
+      ? { status: "saved" }
+      : { status: "error", error: "conflict" };
   } catch (error) {
     reportActionError("room_proposal_dismiss_failed", error);
     return roomActionFailure(error);

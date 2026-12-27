@@ -20,7 +20,8 @@ export async function GET(request: Request): Promise<Response> {
   const clock = new SystemClock();
   const agentClient = getAgentClient();
   const jobs = await dispatchDueJobs(connection.db, clock, {
-    enqueue: (task) => agentClient.enqueue(task, { opportunistic: false }),
+    enqueue: (task, preparation) =>
+      agentClient.enqueue(task, { opportunistic: false, preparation }),
   });
   const queue = await drainAgentQueue(
     connection.db,

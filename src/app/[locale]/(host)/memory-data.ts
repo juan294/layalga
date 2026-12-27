@@ -12,7 +12,7 @@ export interface HostMemoryRecordItem {
 export interface HostMemoryPartyRecords {
   partyId: string;
   partyName: string;
-  records: HostMemoryRecordItem[];
+  records: HostMemoryRecordItem[] | null;
 }
 
 /**
@@ -47,7 +47,7 @@ export async function loadHostMemoryPanel(
         client,
         memoryId,
         `/parties/home-${homeId}/party-${party.id}`,
-      ),
+      ).catch(() => null),
     })),
   );
 }

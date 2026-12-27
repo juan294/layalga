@@ -184,8 +184,7 @@
         "pending": "Saving…",
         "saved": "Saved.",
         "invalid": "Check the dates, room selection and required details. The end date must be after the start date.",
-        "conflict": "This change conflicts with an existing booking or room restriction. Review the ledger and try again.",
-        "failed": "The change could not be saved. Try again."
+        "conflict": "This change conflicts with an existing booking or room restriction. Review the ledger and try again."
       },
       "eyebrow": "House plan",
       "title": "Room ledger",
@@ -240,6 +239,12 @@
       "noProposals": "No room proposals need review.",
       "feedsTitle": "Family calendar feeds",
       "feedsHelp": "Create separate revocable subscription links for your devices and family calendar.",
+      "feedReference": "Created {created} · Ref. {reference}",
+      "feedAccountChanged": "Your account changed. Check active feeds before creating another.",
+      "reloadRooms": "Reload Rooms",
+      "feedRecovery": "If you lose a link, check the active feeds. Revoke the matching feed before creating a replacement.",
+      "feedRevoked": "Feed revoked.",
+      "revokeUnconfirmed": "We could not confirm the revocation. Check the active feeds before trying again.",
       "feedLabel": "Feed label",
       "issueFeed": "Create feed",
       "working": "Working…",
@@ -319,6 +324,7 @@
       "eyebrow": "Notifications",
       "title": "Email pings",
       "description": "Emails go to {address} when a decision needs you or a reconfirmation escalates.",
+      "unconfirmed": "You may have missed an email alert. Review pending requests, decisions and current visits below.",
       "turnOff": "Turn off email pings",
       "turnOn": "Turn on email pings",
       "statusOn": "Email pings are on.",
@@ -329,7 +335,10 @@
       "eyebrow": "Returning guests",
       "title": "What L’Ayalga remembers",
       "description": "The coordinator recalls each family's arrival habits, room needs, pets, and accessibility notes across invitations. Forget erases everything remembered about a family.",
-      "recordsEmpty": "Nothing is remembered about this family yet.",
+      "recordsEmpty": "No records to show for this family.",
+      "unavailable": "We could not load this family’s records.",
+      "reload": "Reload records",
+      "erased": "Deletion finished and was recorded.",
       "forget": "Forget this family",
       "remembered": "The house remembers"
     },
@@ -357,8 +366,23 @@
       "retryApproving": "Retrying approval…",
       "retryDeclined": "Retry decline",
       "retryDeclining": "Retrying decline…",
-      "retryHelp": "Your decision was saved, but the booking run did not finish. Retry the recorded decision.",
-      "applying": "Your decision was saved and is being applied."
+      "approved": "Approval saved.",
+      "declined": "Decline saved.",
+      "notStarted": "Processing has not started.",
+      "retryHelp": "The last attempt stopped before processing began. Retry the saved decision.",
+      "savedBy": "Saved by",
+      "otherHost": "Only that host can retry.",
+      "applying": "Processing is queued or in progress.",
+      "run": "View progress",
+      "rateLimit": "Too many recent requests. Try again later.",
+      "activeLimit": "Too many tasks are running. Retry after one finishes.",
+      "invalid": "Check the note and choose Approve or Decline.",
+      "checkOutcome": "We could not confirm the result. Check Today before trying again.",
+      "checkAgain": "Check Today again",
+      "review": "The result needs review.",
+      "exhausted": "All three attempts have been used.",
+      "guidance": "Check the run and recent activity. If the result is unclear, give the site operator this decision reference.",
+      "activity": "View recent activity"
     },
     "decisionReasons": {
       "children": "Children need host approval",
@@ -456,7 +480,8 @@
     "findOptions": "Find available stays",
     "findingOptions": "Checking the ledger…",
     "noOptions": "No stay fits this window. Try different dates.",
-    "optionsError": "Available dates could not be checked.",
+    "optionsError": "Check your dates and guest counts.",
+    "optionsUnavailable": "We couldn’t check availability. Your choices are still here. Try again when connected.",
     "optionsStale": "Dates or party details changed. Find available stays again.",
     "partyDetailsTitle": "Who is coming",
     "stepDetails": "Step 3 · Review",
@@ -479,7 +504,6 @@
     "arrivalTime": "Arrival time",
     "notes": "Information for your hosts",
     "submitInvalid": "Check the guest details and selected stay.",
-    "submitFailed": "The stay could not be submitted.",
     "submitting": "Submitting stay…",
     "submitStay": "Submit stay",
     "stayLabel": "Stay",
@@ -604,13 +628,35 @@
       "escalationSent": "Both hosts received the escalation."
     }
   },
+  "Recovery": {
+    "check": "Check result",
+    "checking": "Checking…",
+    "unknown": "We could not confirm the result. Check before trying again.",
+    "calendar": "Keep this page open to recover the same link. If you leave, check active calendars before creating another.",
+    "verify": "You can check here for 15 minutes. If you lose this page, check email preferences through your original invitation or My visits, or ask your host.",
+    "cancel": "You can check here for 15 minutes. An invalid link does not confirm cancellation. Check My visits or ask your host.",
+    "rooms": "Open Rooms in a new tab",
+    "visits": "Open My visits in a new tab"
+  },
+  "Connection": {
+    "offline": "Connection lost. Keep this page open. Check any recent change before sending it again.",
+    "waiting": "Still waiting. Keep this page open.",
+    "unknown": "We could not confirm the result.",
+    "check": "Check in a new tab",
+    "invitation": "Check your invitation or visit. If the result is unclear, ask the host before sending again.",
+    "email": "Check email settings for this invitation before requesting another message. If the visit is missing, use the original invitation or My visits, or ask your host.",
+    "rooms": "Check the room ledger before saving these changes again.",
+    "settings": "Check your saved settings before trying again.",
+    "memory": "Some records may already be gone. Check what remains before choosing Forget again.",
+    "search": "Your search is still running. Your text will stay here."
+  },
   "RouteStates": {
     "loadingEyebrow": "Household ledger",
     "loadingTitle": "Opening the ledger…",
     "loadingBody": "We are gathering the latest household record.",
     "errorEyebrow": "Household ledger",
     "errorTitle": "This page could not be opened.",
-    "errorBody": "The household record is safe. Try opening this page again.",
+    "errorBody": "Your last change may have been saved. Open the page again to check before you send it again.",
     "retry": "Try again",
     "home": "Go to the ledger"
   },
@@ -640,8 +686,7 @@
     "publish": "Publish household",
     "unpublish": "Unpublish household",
     "saved": "Listing updated.",
-    "invalid": "Enter a public household name between 2 and 80 characters.",
-    "failed": "The listing could not be updated. Try again."
+    "invalid": "Enter a public household name between 2 and 80 characters."
   },
   "HouseholdPolicy": {
     "title": "Household rules",
@@ -655,8 +700,7 @@
     "reload": "Reload and review current rules",
     "errors": {
       "invalid": "Choose a whole number from 1 to 20.",
-      "stale": "Another host updated the rules. Review the current rules before saving again.",
-      "failed": "The rules could not be saved. Please try again."
+      "stale": "Another host updated the rules. Review the current rules before saving again."
     }
   },
   "GuestDeliveryHost": {

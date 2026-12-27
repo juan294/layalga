@@ -99,6 +99,42 @@ describe("guest room actions", () => {
     ]);
   });
 
+  test("distinguishes an unavailable lookup from a closed invitation", async () => {
+    const form = new FormData();
+    for (const [k, v] of Object.entries({
+      token: "guest-token",
+      locale: "en",
+      from: "2026-09-18",
+      to: "2026-09-20",
+      nights: "2",
+      adults: "2",
+      children: "0",
+      pets: "0",
+    }))
+      form.set(k, v);
+    const read = () => findGuestOptions({ status: "idle", options: [] }, form);
+    mocks.resolveGuestInvitationAuthority.mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    await expect(read()).resolves.toEqual({
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: {
+        from: "2026-09-18",
+        to: "2026-09-20",
+        nights: 2,
+        adults: 2,
+        children: 0,
+        pets: 0,
+      },
+    });
+    mocks.resolveGuestInvitationAuthority.mockResolvedValueOnce(null);
+    await expect(read()).resolves.toMatchObject({ error: "not_found" });
+    form.set("to", "2026-09-18");
+    await expect(read()).resolves.toMatchObject({ error: "invalid" });
+  });
+
   test("includes party counts and returns deterministic guest-safe room choices", async () => {
     const form = new FormData();
     for (const [key, value] of Object.entries({
@@ -248,6 +284,24 @@ describe("guest room actions", () => {
     expect(mocks.redirect).toHaveBeenCalledWith(
       "/en/runs/run-reconfirm-change/status?returnTo=%2Fen%2Fg%2Fguest-token&token=guest-token",
     );
+  });
+
+  test("reopens the invitation if access expired during a change or reconfirmation", async () => {
+    mocks.loadGuestInvitation.mockResolvedValue(null);
+    const form = new FormData();
+    form.set("token", "guest-token");
+    form.set("locale", "es");
+    form.set("message", "Llegaremos tarde");
+    await expect(
+      requestGuestChange({ status: "idle" }, form),
+    ).rejects.toMatchObject({ digest: "NEXT_REDIRECT;test" });
+    await expect(reconfirmGuest(form)).rejects.toMatchObject({
+      digest: "NEXT_REDIRECT;test",
+    });
+    expect(mocks.redirect).toHaveBeenCalledTimes(2);
+    expect(mocks.redirect).toHaveBeenCalledWith("/es/g/guest-token");
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+    expect(mocks.applyGuestReconfirmation).not.toHaveBeenCalled();
   });
 
   test("applies a guest reconfirmation and returns to the token route", async () => {

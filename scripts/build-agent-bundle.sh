@@ -102,20 +102,8 @@ function packageName(importPath) {
 }
 NODE
 
-# Excludes @strands-agents/sdk's optional @tobilu/qmd dependency (an unused
-# local embeddings/search feature) and its native tree-sitter / better-sqlite3
-# / node-llama-cpp payload, which otherwise dominates the bundle with runtime
-# code this deployment never imports. A blanket `pnpm install --no-optional`
-# cannot be used here: ADOT's own (unrelated) optional dependency chain --
-# @opentelemetry/auto-instrumentations-node -> resource-detector-gcp ->
-# gcp-metadata -> gaxios -> rimraf -> glob -> jackspeak's optional
-# @pkgjs/parseargs -- trips a pnpm resolver bug when optional dependencies are
-# pruned globally (ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY, reproducible even
-# with a single ADOT dependency and no lockfile on disk). A package-scoped
-# `overrides` entry in a workspace file local to the build dir sidesteps that
-# bug by removing only the one package we intend to drop.
-#
-# The same file raises the database instrumentations that ADOT's pinned
+# The bundle installs without a lockfile, so the build dir gets its own
+# workspace file. It raises the database instrumentations that ADOT's pinned
 # auto-instrumentations-node@0.77.0 would otherwise resolve to versions
 # affected by GHSA-qqmp-wf37-98f9 (db.user span attribute), and the transitive
 # packages with published advisories (instrumentation-http, systeminformation,
@@ -123,7 +111,6 @@ NODE
 # pnpm-workspace.yaml.
 cat > "$build_dir/pnpm-workspace.yaml" <<'WORKSPACE'
 overrides:
-  "@tobilu/qmd": "false"
   "@opentelemetry/instrumentation-cassandra-driver": 0.66.0
   "@opentelemetry/instrumentation-knex": 0.65.0
   "@opentelemetry/instrumentation-mongoose": 0.67.0
@@ -136,7 +123,7 @@ overrides:
   systeminformation: 5.33.16
   qs: 6.16.1
   "glob@10": 14.0.6
-  "minimatch@9": 11.0.9
+  "minimatch@9": 11.0.12
 WORKSPACE
 
 pnpm --dir "$build_dir" install \

@@ -1,6 +1,9 @@
 "use client";
 
-import { useActionState } from "react";
+import {
+  ActionRecovery,
+  useRecoverableAction,
+} from "@/components/recoverable-action";
 import { useTranslations } from "next-intl";
 import {
   updateHouseholdPolicyAction,
@@ -17,9 +20,11 @@ export function HouseholdPolicyForm({
   initial: HouseholdPolicy;
 }) {
   const t = useTranslations("HouseholdPolicy");
-  const [state, action, pending] = useActionState(updateHouseholdPolicyAction, {
-    status: "idle",
-  } as PolicySettingsState);
+  const { state, formProps, pending, uncertain } =
+    useRecoverableAction<PolicySettingsState>(updateHouseholdPolicyAction, {
+      status: "idle",
+    });
+  const error = state.status === "error" ? state.error : null;
   const policy =
     state.status === "saved" && state.policy.version >= initial.version
       ? state.policy
@@ -27,7 +32,7 @@ export function HouseholdPolicyForm({
   return (
     <form
       key={policy.version}
-      action={action}
+      {...formProps}
       data-testid="household-policy-form"
       style={{ display: "grid", gap: "1rem" }}
     >
@@ -45,6 +50,7 @@ export function HouseholdPolicyForm({
         <input
           type="checkbox"
           name="petsTogetherAllowed"
+          disabled={pending}
           defaultChecked={policy.petsTogetherAllowed}
         />
         <span>{t("petsTogether")}</span>
@@ -58,6 +64,7 @@ export function HouseholdPolicyForm({
           }}
           type="number"
           name="maxFamiliesWithChildren"
+          readOnly={pending}
           min={1}
           max={20}
           step={1}
@@ -69,11 +76,13 @@ export function HouseholdPolicyForm({
       <button style={buttonStyle} type="submit" disabled={pending}>
         {t(pending ? "saving" : "save")}
       </button>
-      {state.status === "saved" ? <p role="status">{t("saved")}</p> : null}
-      {state.status === "error" ? (
+      {!pending && !uncertain && state.status === "saved" ? (
+        <p role="status">{t("saved")}</p>
+      ) : null}
+      {!pending && !uncertain && error && error !== "failed" ? (
         <p role="alert">
-          {t(`errors.${state.error}`)}{" "}
-          {state.error === "stale" ? (
+          {t(`errors.${error}`)}{" "}
+          {error === "stale" ? (
             <button
               type="button"
               onClick={() => window.location.reload()}
@@ -89,6 +98,11 @@ export function HouseholdPolicyForm({
           ) : null}
         </p>
       ) : null}
+      <ActionRecovery
+        pending={pending}
+        uncertain={uncertain || error === "failed"}
+        target="settings"
+      />
     </form>
   );
 }

@@ -3,6 +3,36 @@ import { describe, expect, it, vi } from "vitest";
 import { acceptAgentRunExecution } from "./async-execution";
 
 describe("AgentCore queued-run execution", () => {
+  it("reports a rejected execution once even though the handoff is accepted", async () => {
+    const runId = "33333333-3333-4333-8333-333333333333";
+    const error = new Error("worker unavailable");
+    const execute = vi.fn().mockRejectedValue(error);
+    const reportFailure = vi.fn();
+    const completeAsyncTask = vi.fn();
+    const response = await acceptAgentRunExecution(
+      {
+        operation: "execute_run",
+        runId,
+        task: {
+          task: "tick",
+          homeId: "11111111-1111-4111-8111-111111111111",
+          jobId: "22222222-2222-4222-8222-222222222222",
+        },
+      },
+      {
+        addAsyncTask: () => 1,
+        completeAsyncTask,
+        execute,
+        track: vi.fn(),
+        reportFailure,
+      },
+    );
+    expect(execute).toHaveBeenCalledOnce();
+    expect(reportFailure).toHaveBeenCalledExactlyOnceWith(runId, error);
+    expect(completeAsyncTask).toHaveBeenCalledExactlyOnceWith(1);
+    expect(response).toEqual({ status: "accepted", runId });
+  });
+
   it("keeps the invocation open until model execution finishes", async () => {
     let finishExecution!: () => void;
     const modelExecution = new Promise<void>((resolve) => {

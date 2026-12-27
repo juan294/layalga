@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
 import postgres from "postgres";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { FakeClock } from "../clock";
 import { confirmVisit, createTemporaryHold, BookingPolicyError } from "../booking/holds";
+import { recordHostDecision } from "../decisions/host-decision";
+import { dispatchHostEmailPings } from "../notifications/email-outbox";
+import { setHostEmailPings } from "../notifications/host-email-settings";
+import { localAdmin } from "@/test-support/local-supabase";
 import {
   HouseholdPolicyNotFoundError,
   PolicyVersionConflictError,
@@ -170,4 +174,187 @@ describe("host household policy", () => {
     `;
     expect(publicPrivileges).toEqual({ can_update: false, can_read: false });
   });
+});
+
+describe("host email preferences and authorization", () => {
+  // A single session per web actor lets us observe the exact PostgreSQL
+  // wait chain. The fixture connection controls the decision and reads commits.
+  const dispatcher = localAdmin("layalga_web_runtime");
+  const preferences = localAdmin("layalga_web_runtime");
+  const clock = new FakeClock(new Date("2036-09-10T09:00:00Z"));
+  const subject = "A decision is waiting for you at L’Ayalga";
+  const poll = { interval: 20, timeout: 3000 };
+
+  afterEach(() => vi.unstubAllEnvs());
+  afterAll(async () => {
+    await dispatcher.end({ timeout: 5 });
+    await preferences.end({ timeout: 5 });
+  });
+
+  async function emailFixture(existing: boolean) {
+    const { hostId, homeId } = await fixture();
+    onTestFinished(async () => {
+      await db`delete from public.homes where id = ${homeId}`;
+    });
+    const host = { id: hostId, homeId };
+    const mail = `${hostId}@example.test`;
+    const run = randomUUID(), decision = randomUUID();
+    await db`insert into public.host_identity_claims (normalized_email, host_id, home_id)
+      values (${mail}, ${hostId}, ${homeId})`;
+    await db`insert into public.runs (id, home_id, session_id, task, status)
+      values (${run}, ${homeId}, ${run}, 'guest_submit', 'interrupted')`;
+    await db`insert into public.pending_decisions (
+      id, home_id, run_id, agent_session_id, interrupt_id, interrupt_name, reason, created_at
+    ) values (
+      ${decision}, ${homeId}, ${run}, ${run}, 'one', 'host_approval', '{}', ${clock.now().toISOString()}
+    )`;
+    if (existing) await preferences.begin((tx) => setHostEmailPings(tx, host, true));
+    const readSetting = () => db`
+      select email_pings from public.host_notification_settings
+      where host_id = ${hostId} and home_id = ${homeId}
+    `;
+    expect(await readSetting()).toEqual(existing ? [{ email_pings: true }] : []);
+    const ping = () => db`
+      select status, attempts, subject, error_name, message_id, next_action_at
+      from public.host_email_pings where home_id = ${homeId} and host_id = ${hostId}
+        and kind = 'pending_decision' and source_id = ${decision}
+    `;
+    const [sender] = await dispatcher`select pg_backend_pid() as pid, current_user as role`;
+    const [writer] = await preferences`select pg_backend_pid() as pid, current_user as role`;
+    expect(sender!.role).toBe("layalga_web_runtime");
+    expect(writer!.role).toBe("layalga_web_runtime");
+    vi.stubEnv("EMAIL", "ses");
+    vi.stubEnv("SES_REGION", "us-east-1");
+    vi.stubEnv("SES_FROM_ADDRESS", "notify@example.test");
+    vi.stubEnv("APP_URL", "https://example.test");
+    return { host, decision, mail, ping, readSetting, sender: sender!.pid, writer: writer!.pid };
+  }
+
+  async function expectBlocked(pid: number, blocker: number) {
+    await expect.poll(async () => {
+      const [row] = await db`select ${blocker}::int = any(pg_blocking_pids(${pid})) as blocked`;
+      return row!.blocked;
+    }, poll).toBe(true);
+  }
+
+  it("rejects a host from a different home without overwriting their existing preference", async () => {
+    const f = await emailFixture(true);
+    const other = await emailFixture(false);
+    await expect(preferences.begin((tx) =>
+      setHostEmailPings(tx, { id: f.host.id, homeId: other.host.homeId }, false),
+    )).rejects.toThrow("Host does not belong to this home");
+    expect(await f.readSetting()).toEqual([{ email_pings: true }]);
+    expect(await other.readSetting()).toEqual([]);
+  });
+
+  it("allows a concurrent host answer to close the decision before authorization", async () => {
+    const f = await emailFixture(false);
+    const send = vi.fn(async () => ({ messageId: "unexpected" }));
+    let delivery: ReturnType<typeof dispatchHostEmailPings> | undefined;
+    let answer: ReturnType<typeof recordHostDecision> | undefined;
+    try {
+      await db.begin(async (tx) => {
+        // Queue the real answer first, then authorization. On release the
+        // answer must be able to check its decided_by_host_id foreign key.
+        const [source] = await tx`
+          select pg_backend_pid() as pid from public.pending_decisions
+          where id = ${f.decision} for update
+        `;
+        answer = recordHostDecision(preferences, {
+          decisionId: f.decision, hostId: f.host.id, homeId: f.host.homeId, approved: false,
+        });
+        await expectBlocked(f.writer, source!.pid);
+        delivery = dispatchHostEmailPings(dispatcher, clock, send);
+        await expectBlocked(f.sender, f.writer);
+      });
+      const [locks] = await db`
+        select ${f.sender}::int = any(pg_blocking_pids(${f.writer}))
+          and ${f.writer}::int = any(pg_blocking_pids(${f.sender})) as cycle
+      `;
+      expect(locks!.cycle).toBe(false);
+      const [saved, outcome] = await Promise.all([answer, delivery]);
+      expect(saved).toMatchObject({ interruptId: "one" });
+      expect(send).not.toHaveBeenCalled();
+      expect(await f.ping()).toMatchObject([{
+        status: "exhausted", attempts: 1, error_name: "ObsoleteNotification",
+      }]);
+      expect(outcome).toEqual({ sent: 0, skipped: 1 });
+    } finally {
+      await Promise.allSettled([answer, delivery]);
+    }
+  });
+
+  it.each([false, true])(
+    "observes an opt-out committed after reservation (existing setting %s)",
+    async (existing) => {
+      const f = await emailFixture(existing);
+      const send = vi.fn(async () => ({ messageId: "unexpected" }));
+      let delivery: ReturnType<typeof dispatchHostEmailPings> | undefined;
+      try {
+        await preferences.begin(async (tx) => {
+          // Selection still sees the previous committed preference. The
+          // reservation can commit, but authorization must wait for this write.
+          await setHostEmailPings(tx, f.host, false);
+          delivery = dispatchHostEmailPings(dispatcher, clock, send);
+          await expectBlocked(f.sender, f.writer);
+          expect(await f.ping()).toMatchObject([{ status: "reserved", attempts: 1, subject }]);
+        });
+        expect(await delivery).toEqual({ sent: 0, skipped: 1 });
+        expect(send).not.toHaveBeenCalled();
+        expect(await f.readSetting()).toEqual([{ email_pings: false }]);
+        expect(await f.ping()).toEqual([{
+          status: "exhausted", attempts: 1, subject, error_name: "ObsoleteNotification",
+          message_id: null, next_action_at: null,
+        }]);
+      } finally {
+        await delivery;
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "waits for authorization but never the sender (existing setting %s)",
+    async (existing) => {
+      const f = await emailFixture(existing);
+      const release = Promise.withResolvers<void>();
+      const send = vi.fn(async () => {
+        await release.promise;
+        return { messageId: "accepted" };
+      });
+      let delivery: ReturnType<typeof dispatchHostEmailPings> | undefined;
+      let optOut: Promise<void> | undefined;
+      try {
+        await db.begin(async (tx) => {
+          const [source] = await tx`
+            select pg_backend_pid() as pid from public.pending_decisions
+            where id = ${f.decision} for update
+          `;
+          delivery = dispatchHostEmailPings(dispatcher, clock, send);
+          await expectBlocked(f.sender, source!.pid);
+          expect(await f.ping()).toMatchObject([{ status: "reserved", attempts: 1, subject }]);
+          optOut = preferences.begin((writer) => setHostEmailPings(writer, f.host, false));
+          await expectBlocked(f.writer, f.sender);
+          expect(send).not.toHaveBeenCalled();
+        });
+        await expect.poll(() => send.mock.calls.length, poll).toBe(1);
+        await expect.poll(f.readSetting, poll).toEqual([{ email_pings: false }]);
+        await optOut;
+        expect(await db`select locktype from pg_locks where pid = ${f.sender} and granted`).toEqual([]);
+        expect(await f.ping()).toMatchObject([{ status: "dispatching", attempts: 1, subject }]);
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({
+          toAddress: f.mail, subject,
+          text: "A family is requesting approval for a request for dates pending. Review and decide: https://example.test/en#pending-decisions",
+        }));
+        release.resolve();
+        expect(await delivery).toEqual({ sent: 1, skipped: 0 });
+        expect(await f.ping()).toEqual([{
+          status: "sent", attempts: 1, subject, error_name: null,
+          message_id: "accepted", next_action_at: null,
+        }]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([delivery, optOut]);
+      }
+    },
+  );
 });

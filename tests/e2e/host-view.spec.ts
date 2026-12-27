@@ -4,14 +4,17 @@ import {
   clickAndWaitForPost,
   expectRunStatus,
 } from "./helpers/async-actions";
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import type { Sql } from "postgres";
 
 import {
   findFixtureGuest,
   VEGA_CAPTURE_MESSAGE,
 } from "../../src/test-support/fixture-household";
-import { test } from "./helpers/household";
+import { test, type OpenHousehold } from "./helpers/household";
+import { checkHostRecovery } from "./helpers/host-recovery";
+import en from "../../messages/en.json" with { type: "json" };
+import es from "../../messages/es.json" with { type: "json" };
 
 test.setTimeout(90_000);
 
@@ -396,10 +399,7 @@ test("New permits a shared name and Returning uses the selected dated history", 
   );
 });
 
-test("a special request waits for a host and resumes after approval", async ({
-  household,
-  page,
-}) => {
+async function openSpecialRequest(page: Page, household: OpenHousehold) {
   await page.goto(`/en/g/${findFixtureGuest(household, "The Parkers").token}`);
   await expect(
     page.locator('form[data-webmcp-guest-search][data-hydrated="true"]'),
@@ -413,14 +413,239 @@ test("a special request waits for a host and resumes after approval", async ({
 
   await page.goto("/en");
   await expect(page.getByTestId("pending-decision")).toBeVisible();
-  await Promise.all([
-    page.waitForURL(/\/en\/runs\/[0-9a-f-]+\/status/, { timeout: 30_000 }),
-    page.getByTestId("approve-decision").click(),
-  ]);
+}
+
+async function missedHostAlert(
+  { db, homeId, hostIds }: OpenHousehold,
+  kind: "pending_decision" | "pending_stay_request" | "reconfirm_escalation",
+  source: string,
+  status: "unknown" | "exhausted",
+) {
+  await db`insert into public.host_email_pings(home_id,host_id,source_id,kind,to_address,subject,status,attempts)
+    values(${homeId},${hostIds[0]!},${source},${kind},'private-mailbox@example.test','Private alert subject',${status},${status === "unknown" ? 1 : 3})`;
+}
+
+test("an uncertain email leaves the host decision available until answered", async ({
+  household,
+  page,
+}) => {
+  await openSpecialRequest(page, household);
+  const [decision] = await household.db<
+    { id: string }[]
+  >`select id from public.pending_decisions where home_id=${household.homeId} and status='pending'`;
+  await missedHostAlert(household, "pending_decision", decision!.id, "unknown");
+  await page.reload();
+  const warning = page.getByTestId("host-email-warning");
+  await expect(warning).toHaveText(en.Host.emailPings.unconfirmed);
+  await expect(
+    page.getByTestId("pending-decision").locator("form"),
+  ).toHaveAttribute("data-hydrated", "true");
+  await clickAndWaitForPost(page, "decline-decision");
+  await expectRunStatus(page, "completed");
+  await page.goto("/en");
+  await expect(page.getByTestId("host-capture-form")).toBeVisible();
+  await expect(warning).toHaveCount(0);
+});
+
+test("an exhausted email leaves the host stay request available until answered", async ({
+  household,
+  page,
+  requester,
+}) => {
+  const { db, homeId, roomIds } = household;
+  const [listing] = await db<
+    { handle: string }[]
+  >`insert into public.household_public_listings(home_id,display_name,search_name,published)
+    values(${homeId},'Alert test','alert test',true) returning handle`;
+  const [request] = await db<
+    { id: string }[]
+  >`insert into public.stay_requests(home_id,listing_handle,display_name,requester_id,requester_email,
+    idempotency_key,payload_hash,stay,adults,children,pets,room_ids,room_terms,overflow_consent,notes,requests,locale)
+    values (${homeId},${listing!.handle},'Alert test',${requester.userId},${requester.email},${randomUUID()},
+    ${"a".repeat(64)},daterange(current_date+3,current_date+6,'[)'),2,0,0,array[${roomIds[0]!}::uuid],
+    '[{"ref":"guest-room","guestLabel":"Guest room","sleepingArrangement":"One double bed"}]'::jsonb,false,'','','en') returning id`;
+  await missedHostAlert(
+    household,
+    "pending_stay_request",
+    request!.id,
+    "exhausted",
+  );
+  await page.reload();
+  const warning = page.getByTestId("host-email-warning");
+  await expect(warning).toHaveText(en.Host.emailPings.unconfirmed);
+  const card = page.locator(`#stay-request-${request!.id}`);
+  await expect(card).toContainText(requester.email);
+  await card.getByRole("button", { name: en.HostStayRequests.decline }).click();
+  await expect(card).toContainText(en.HostStayRequests.declined);
+  await page.reload();
+  await expect(page.getByTestId("host-capture-form")).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+});
+
+test("an uncertain escalation email preserves the follow-up in both languages", async ({
+  household,
+  page,
+}) => {
+  const { db, homeId, hostIds, parties } = household;
+  const guest = parties[0]!;
+  const [notice] = await db<{ id: string }[]>`
+    with visit as (
+      insert into public.visits(home_id,party_id,invitation_id,stay,adults,status,confirmed_at,reconfirm_requested_at)
+      values(${homeId},${guest.partyId},${guest.invitationId},daterange(current_date+1,current_date+4,'[)'),2,'escalated',now()-interval '1 week',now()-interval '2 days')
+      returning id
+    )
+    insert into public.notifications(home_id,recipient_kind,recipient_id,visit_id,kind,body_en,body_es)
+    select ${homeId},'host',${hostIds[0]!},visit.id,'reconfirm_escalation','Follow up','Contacta' from visit returning id`;
+  await missedHostAlert(
+    household,
+    "reconfirm_escalation",
+    notice!.id,
+    "unknown",
+  );
+  const warning = page.getByTestId("host-email-warning");
+  const outcomes = page.getByTestId("host-outcomes");
+  for (const [locale, copy] of [
+    ["en", en],
+    ["es", es],
+  ] as const) {
+    await page.goto(`/${locale}`);
+    await expect(warning).toHaveText(copy.Host.emailPings.unconfirmed);
+    await expect(outcomes).toContainText(copy.HostOutcomes.next.escalated);
+    expect(await page.content()).not.toMatch(
+      /private-mailbox|Private alert subject/,
+    );
+  }
+  await db`update public.visits set status='reconfirmed' where home_id=${homeId}`;
+  await page.reload();
+  await expect(outcomes).toContainText(es.HostOutcomes.next.reconfirmed);
+  await expect(warning).toHaveCount(0);
+});
+
+test("a special request waits for a host and resumes after approval before hydration", async ({
+  household,
+  page,
+}) => {
+  await openSpecialRequest(page, household);
+  const ready = Promise.withResolvers<void>();
+  await page.route(/\/_next\/static\/.*\.js(\?.*)?$/, async (route) => {
+    await ready.promise;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: "commit" });
+  try {
+    await expect(
+      page.getByTestId("pending-decision").locator("form"),
+    ).toHaveAttribute("data-hydrated", "false", { timeout: 30_000 });
+    await page.getByTestId("approve-decision").click({ noWaitAfter: true });
+  } finally {
+    ready.resolve();
+  }
+  await page.waitForURL(/\/en\/runs\/[0-9a-f-]+\/status/, { timeout: 30_000 });
   await expectRunStatus(page, "completed");
   await page.getByTestId("run-return").click();
   await expect(page.getByTestId("pending-decision")).toHaveCount(0);
 });
+
+for (const choice of ["approve", "decline"] as const) {
+  test(`recovers a saved ${choice} after the household limit and ${choice === "approve" ? "two retries in different tabs" : "a lost redirect"}`, async ({
+    page,
+    household,
+    context,
+  }) => {
+    const { db, homeId } = household;
+    await openSpecialRequest(page, household);
+    await db`insert into public.runs(home_id, session_id, task, status, finished_at)
+      select ${homeId}, 'limit-' || n, 'host_capture', 'completed', now()
+      from generate_series(1,30) n`;
+    const card = page.getByTestId("pending-decision");
+    const copy = en.Host.decisions;
+    const note = "Please check the gate.";
+    await expect(card.locator("form")).toHaveAttribute("data-hydrated", "true");
+    await card.getByLabel(copy.note).fill(note);
+    await clickAndWaitForPost(page, choice + "-decision");
+    await expect(card).toContainText(copy.rateLimit);
+    const answers = () => db`select status, decided_by_host_id, note, decided_at
+      from public.pending_decisions where home_id=${homeId}`;
+    const original = await answers();
+    expect(original).toMatchObject([
+      {
+        status: choice === "approve" ? "approved" : "declined",
+        decided_by_host_id: household.hostIds[0],
+        note,
+      },
+    ]);
+    const runs =
+      () => db`select status, request_attempt_count, execution_attempt_count from public.runs
+      where home_id=${homeId} and task='resume'`;
+    expect(await runs()).toHaveLength(0);
+    await page.reload();
+    await expect(card.locator("form")).toHaveAttribute("data-hydrated", "true");
+    await expect(card).toContainText(copy.notStarted);
+    await expect(card).toContainText(note);
+    await expect(card.getByTestId("approve-decision")).toHaveCount(0);
+    await expect(card.getByTestId("retry-decision")).toBeVisible();
+    await db`update public.runs set started_at=now()-interval '61 minutes'
+      where home_id=${homeId} and task='host_capture'`;
+    if (choice === "approve") {
+      const peer = await context.newPage();
+      try {
+        await peer.goto("/es");
+        await expect(
+          peer.getByTestId("pending-decision").locator("form"),
+        ).toHaveAttribute("data-hydrated", "true");
+        await Promise.all(
+          [page, peer].map((tab) => clickAndWaitForPost(tab, "retry-decision")),
+        );
+      } finally {
+        await peer.close();
+      }
+    } else {
+      await page.route(
+        "**/en",
+        async (route) => {
+          const response = await route.fetch({ maxRedirects: 0 });
+          try {
+            expect(response.headers()["x-action-redirect"]).toContain("/runs/");
+            expect(await runs()).toHaveLength(1);
+          } finally {
+            await route.abort("connectionreset");
+          }
+        },
+        { times: 1 },
+      );
+      await card.getByTestId("retry-decision").click();
+      await expect(card).toContainText(copy.checkOutcome);
+      await expect(card.getByTestId("retry-decision")).toHaveCount(0);
+    }
+    await expect
+      .poll(runs, { timeout: ASYNC_COMPLETION_TIMEOUT })
+      .toMatchObject([
+        {
+          status: "completed",
+          request_attempt_count: 1,
+          execution_attempt_count: 1,
+        },
+      ]);
+    expect(await answers()).toEqual(original);
+    const [result] = await db`
+      select (select count(*)::int from public.audit_events
+        where home_id=${homeId} and kind='decision_applied') as applied,
+        (select count(*)::int from public.visits
+        where home_id=${homeId}) as visits`;
+    expect(result).toEqual({
+      applied: 1,
+      visits: choice === "approve" ? 1 : 0,
+    });
+    if (choice === "decline") {
+      await card.getByRole("link", { name: copy.checkAgain }).click();
+    } else {
+      await page.goto("/en");
+    }
+    await expect(page.getByTestId("host-capture-form")).toBeVisible();
+    await expect(card).toHaveCount(0);
+  });
+}
 
 test("switches the host view to Spanish", async ({ page }) => {
   const heading = page.getByRole("heading", { level: 1 });
@@ -644,5 +869,132 @@ test.describe("an empty household", () => {
       where home_id = ${household.homeId}
     `;
     expect(rooms?.count).toBe(1);
+  });
+});
+
+test("checks stored household rules without losing edits or repeating the save", async ({
+  household,
+  page,
+}) => {
+  await page.goto("/en/settings");
+  const form = page.getByTestId("household-policy-form");
+  const pets = form.locator("[name=petsTogetherAllowed]");
+  const limit = form.locator("[name=maxFamiliesWithChildren]");
+  await pets.check();
+  await limit.fill("4");
+  await checkHostRecovery(page, form, {
+    async draft() {
+      await expect(limit).toHaveValue("4");
+      await expect(pets).toBeChecked();
+      await expect(form.locator("[name=expectedVersion]")).toHaveValue("1");
+    },
+    async stored(saved) {
+      const [row] = await household.db`
+        select max_families_with_children, pets_together_allowed, policy_version
+        from public.homes where id = ${household.homeId}
+      `;
+      expect(row).toEqual({
+        max_families_with_children: saved ? 4 : 1,
+        pets_together_allowed: saved,
+        policy_version: saved ? 2 : 1,
+      });
+    },
+    async fresh(view, saved) {
+      await expect(view.locator("[name=maxFamiliesWithChildren]")).toHaveValue(
+        saved ? "4" : "1",
+      );
+      await expect(view.locator("[name=petsTogetherAllowed]")).toBeChecked({
+        checked: saved,
+      });
+    },
+  });
+});
+
+for (const publish of [true, false]) {
+  test(`checks the listing after a lost ${publish ? "publish" : "unpublish"} response`, async ({
+    household,
+    page,
+  }) => {
+    const { db, homeId } = household;
+    const name = "Casa La Sierra";
+    if (!publish) {
+      await db`insert into public.household_public_listings(home_id, display_name, search_name, published)
+        values (${homeId}, ${name}, ${name.toLowerCase()}, true)`;
+    }
+    await page.goto("/en/settings");
+    const form = page
+      .locator("form")
+      .filter({ has: page.locator("button[name=mode]") });
+    if (publish) await form.locator("[name=displayName]").fill(name);
+    await checkHostRecovery(page, form, {
+      async pending() {
+        if (publish)
+          await expect(form.locator("[name=displayName]")).not.toBeEditable();
+      },
+      async draft() {
+        if (publish)
+          await expect(form.locator("[name=displayName]")).toHaveValue(name);
+        await expect(form.locator("button[name=mode]")).toHaveAttribute(
+          "value",
+          publish ? "publish" : "unpublish",
+        );
+      },
+      async stored(saved) {
+        const rows =
+          await db`select published, display_name from public.household_public_listings where home_id = ${homeId}`;
+        expect(rows).toEqual(
+          publish && !saved
+            ? []
+            : [{ published: publish === saved, display_name: name }],
+        );
+      },
+      async fresh(view, saved) {
+        const published = publish === saved;
+        await expect(
+          view.getByRole("button", {
+            name: published
+              ? en.HostPublicListing.unpublish
+              : en.HostPublicListing.publish,
+            exact: true,
+          }),
+        ).toBeVisible();
+        if (published)
+          await expect(view.getByText(name, { exact: false })).toBeVisible();
+      },
+    });
+  });
+}
+
+test("rereads the signed-in host's email preference after a dropped reply", async ({
+  household,
+  page,
+}) => {
+  const { db, homeId, hostIds } = household;
+  await db`insert into public.host_identity_claims(normalized_email, host_id, home_id)
+    values (${hostAccount.email}, ${hostIds[0]!}, ${homeId})`;
+  await page.goto("/en/settings");
+  const form = page
+    .locator("form")
+    .filter({ has: page.locator("[name=emailPings]") });
+  await expect(form).toContainText(en.Host.emailPings.statusOn);
+  await checkHostRecovery(page, form, {
+    async draft() {
+      await expect(form.locator("[name=emailPings]")).toHaveValue("false");
+      await expect(form).not.toContainText(en.Host.emailPings.statusOn);
+    },
+    async stored(saved) {
+      const rows =
+        await db`select host_id, email_pings from public.host_notification_settings where home_id = ${homeId}`;
+      expect(rows).toEqual(
+        saved ? [{ host_id: hostIds[0], email_pings: false }] : [],
+      );
+    },
+    async fresh(view, saved) {
+      await expect(
+        view.getByText(
+          saved ? en.Host.emailPings.statusOff : en.Host.emailPings.statusOn,
+        ),
+      ).toBeVisible();
+    },
   });
 });

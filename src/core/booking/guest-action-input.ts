@@ -12,6 +12,19 @@ import {
 import { MAX_ROOM_SELECTION } from "@/core/rooms/limits";
 
 import { optionWindowIsAllowed } from "./option-window";
+import type { GuestSearchCriteria } from "./stay-options";
+
+/** Only these fields can be restored after a native search. Never echo the token. */
+export function guestSearchCriteria({
+  from,
+  to,
+  nights,
+  adults,
+  children,
+  pets,
+}: GuestSearchCriteria): GuestSearchCriteria {
+  return { from, to, nights, adults, children, pets };
+}
 
 export const guestSessionOptionInput = z
   .object({

@@ -1,4 +1,5 @@
-import { decideAction } from "@/app/[locale]/(host)/actions";
+import type { DecisionRecovery } from "@/core/decisions/host-decision";
+import { MAX_DECISION_NOTE_LENGTH } from "@/agent/task-limits";
 
 import {
   buttonStyle,
@@ -11,6 +12,7 @@ import {
   teal,
 } from "./host-styles";
 import {
+  PendingDecisionForm,
   PendingDecisionButton,
   PendingDecisionRetryButton,
 } from "./pending-decision-button";
@@ -24,7 +26,7 @@ export interface PendingDecisionItem {
   requestDetail: string | null;
   overlapSummary: string | null;
   note: string | null;
-  applicationFailed: boolean;
+  recovery: DecisionRecovery;
   requestedStay: string;
   createdAt: string;
 }
@@ -32,26 +34,7 @@ export interface PendingDecisionItem {
 interface PendingDecisionsProps {
   decisions: PendingDecisionItem[];
   locale: string;
-  labels: {
-    empty: string;
-    reason: string;
-    requestedStay: string;
-    createdAt: string;
-    requestDetail: string;
-    overlap: string;
-    note: string;
-    notePlaceholder: string;
-    approve: string;
-    approving: string;
-    decline: string;
-    declining: string;
-    retryApproved: string;
-    retryApproving: string;
-    retryDeclined: string;
-    retryDeclining: string;
-    retryHelp: string;
-    applying: string;
-  };
+  labels: typeof import("../../../messages/en.json").Host.decisions;
 }
 
 export function PendingDecisions({
@@ -66,28 +49,17 @@ export function PendingDecisions({
   return (
     <div style={{ display: "grid", gap: "1rem" }}>
       {decisions.map((decision) => (
-        <form
-          action={decideAction}
+        <article
           data-testid="pending-decision"
           key={decision.id}
           style={{
+            minWidth: 0,
+            overflowWrap: "anywhere",
             borderLeft: `4px solid ${teal}`,
             borderTop: `1px solid ${rule}`,
             padding: "0.9rem 0 0.2rem 1rem",
           }}
         >
-          <input name="decisionId" type="hidden" value={decision.id} />
-          <input name="locale" type="hidden" value={locale} />
-          {decision.status !== "pending" ? (
-            <>
-              <input
-                name="decision"
-                type="hidden"
-                value={decision.status === "approved" ? "approve" : "decline"}
-              />
-              <input name="note" type="hidden" value={decision.note ?? ""} />
-            </>
-          ) : null}
           <strong
             style={{
               color: ink,
@@ -134,42 +106,72 @@ export function PendingDecisions({
               </>
             ) : null}
           </dl>
-          {decision.status === "pending" ? (
-            <>
-              <label
-                htmlFor={`decision-note-${decision.id}`}
-                style={labelStyle}
-              >
-                {labels.note}
-              </label>
-              <input
-                id={`decision-note-${decision.id}`}
-                name="note"
-                placeholder={labels.notePlaceholder}
-                style={{ ...fieldStyle, margin: "0.4rem 0 0.65rem" }}
-              />
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
-                <PendingDecisionButton
-                  idleLabel={labels.approve}
-                  pendingLabel={labels.approving}
-                  style={buttonStyle}
-                  testId="approve-decision"
-                  value="approve"
-                />
-                <PendingDecisionButton
-                  idleLabel={labels.decline}
-                  pendingLabel={labels.declining}
-                  style={quietButtonStyle}
-                  value="decline"
-                />
-              </div>
-            </>
-          ) : (
-            <div>
-              {decision.applicationFailed ? (
+          {decision.status !== "pending" && (
+            <p>
+              <strong>{labels[decision.status]}</strong> {decision.note}
+            </p>
+          )}
+          {decision.recovery.status === "pending" ||
+          decision.recovery.status === "retry" ? (
+            <PendingDecisionForm
+              locale={locale}
+              labels={labels}
+              retry={decision.recovery.status === "retry"}
+            >
+              <input name="decisionId" type="hidden" value={decision.id} />
+              <input name="locale" type="hidden" value={locale} />
+              {decision.status === "pending" ? (
                 <>
+                  <label
+                    htmlFor={`decision-note-${decision.id}`}
+                    style={labelStyle}
+                  >
+                    {labels.note}
+                  </label>
+                  <input
+                    id={`decision-note-${decision.id}`}
+                    name="note"
+                    maxLength={MAX_DECISION_NOTE_LENGTH}
+                    placeholder={labels.notePlaceholder}
+                    style={{ ...fieldStyle, margin: "0.4rem 0 0.65rem" }}
+                  />
+                  <div
+                    style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}
+                  >
+                    <PendingDecisionButton
+                      idleLabel={labels.approve}
+                      pendingLabel={labels.approving}
+                      style={buttonStyle}
+                      testId="approve-decision"
+                      value="approve"
+                    />
+                    <PendingDecisionButton
+                      idleLabel={labels.decline}
+                      pendingLabel={labels.declining}
+                      style={quietButtonStyle}
+                      testId="decline-decision"
+                      value="decline"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <input
+                    name="decision"
+                    type="hidden"
+                    value={
+                      decision.status === "approved" ? "approve" : "decline"
+                    }
+                  />
+                  <input
+                    name="note"
+                    type="hidden"
+                    value={decision.note ?? ""}
+                  />
                   <p style={{ color: graphite, lineHeight: 1.5 }}>
-                    {labels.retryHelp}
+                    {decision.recovery.runId
+                      ? labels.retryHelp
+                      : labels.notStarted}
                   </p>
                   <PendingDecisionRetryButton
                     idleLabel={
@@ -185,14 +187,52 @@ export function PendingDecisions({
                     style={buttonStyle}
                   />
                 </>
-              ) : (
-                <p aria-live="polite" role="status" style={{ color: graphite }}>
-                  {labels.applying}
+              )}
+            </PendingDecisionForm>
+          ) : (
+            <div style={{ color: graphite, lineHeight: 1.5 }}>
+              {decision.recovery.status === "other_host" && (
+                <p>
+                  {decision.recovery.decidedBy && (
+                    <>
+                      {labels.savedBy}{" "}
+                      <strong>{decision.recovery.decidedBy}</strong>.{" "}
+                    </>
+                  )}
+                  {labels.otherHost}
                 </p>
+              )}
+              {decision.recovery.status === "active" && (
+                <p role="status">{labels.applying}</p>
+              )}
+              {decision.recovery.status === "unavailable" && (
+                <p role="alert">
+                  {labels.checkOutcome}{" "}
+                  <a href={`/${locale}`}>{labels.checkAgain}</a>
+                </p>
+              )}
+              {(decision.recovery.status === "review" ||
+                decision.recovery.status === "exhausted") && (
+                <>
+                  <p>
+                    {labels[decision.recovery.status]} {labels.guidance}
+                  </p>
+                  <p>
+                    <code style={{ whiteSpace: "normal" }}>{decision.id}</code>
+                  </p>
+                  <a href={`/${locale}/activity`}>{labels.activity}</a>{" "}
+                </>
+              )}
+              {decision.recovery.runId && (
+                <a
+                  href={`/${locale}/runs/${decision.recovery.runId}/status?returnTo=${encodeURIComponent(`/${locale}`)}`}
+                >
+                  {labels.run}
+                </a>
               )}
             </div>
           )}
-        </form>
+        </article>
       ))}
     </div>
   );

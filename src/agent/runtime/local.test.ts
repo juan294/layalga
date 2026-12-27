@@ -141,10 +141,21 @@ describe("LocalAgentClient", () => {
     const completed = { ...result, status: "completed" } as RunResult;
     mocks.enqueueAgentTask.mockResolvedValueOnce(result);
     await new LocalAgentClient().enqueue(task, { opportunistic: false });
+    expect(mocks.enqueueAgentTask).toHaveBeenCalledWith(task, deps, undefined);
     expect(mocks.after).not.toHaveBeenCalled();
 
     mocks.enqueueAgentTask.mockResolvedValueOnce(completed);
     await new LocalAgentClient().enqueue(task);
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it("uses the prepared tick scope only for persistence", async () => {
+    const tick = { task: "tick" as const, homeId: task.homeId, jobId: task.hostId };
+    const preparation = { reconciledHomeId: tick.homeId };
+    mocks.enqueueAgentTask.mockResolvedValueOnce(result);
+    await new LocalAgentClient().enqueue(tick, { opportunistic: false, preparation });
+    expect(mocks.runtimeDeps).toHaveBeenCalledWith(tick, { executionRuntime: "local" });
+    expect(mocks.enqueueAgentTask).toHaveBeenCalledWith(tick, deps, preparation);
     expect(mocks.after).not.toHaveBeenCalled();
   });
 

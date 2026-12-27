@@ -1,4 +1,4 @@
-import { SEASONS, type Season } from "@/lib/season";
+import type { Season } from "@/lib/season";
 import { labelStyle, teal } from "./host-styles";
 import styles from "./today-hero.module.css";
 
@@ -23,16 +23,14 @@ export function TodayHero({
 }) {
   return (
     <div className={styles.hero} data-testid="today-hero">
-      {SEASONS.map((s) => (
-        <picture key={s}>
-          <source srcSet={`/landing/house-${s}.webp`} type="image/webp" />
-          <img
-            alt=""
-            className={s === season ? `${styles.img} ${styles.on}` : styles.img}
-            src={`/landing/house-${s}.jpg`}
-          />
-        </picture>
-      ))}
+      <picture>
+        <source srcSet={`/landing/house-${season}.webp`} type="image/webp" />
+        <img
+          alt=""
+          className={styles.img}
+          src={`/landing/house-${season}.jpg`}
+        />
+      </picture>
       <div className={styles.veil} />
       <div className={styles.inner}>
         <p className={styles.eyebrow} style={{ ...labelStyle, color: teal }}>

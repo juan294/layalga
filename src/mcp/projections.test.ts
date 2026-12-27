@@ -130,6 +130,14 @@ it("keeps a request's household, dates and statuses, newest 20", () => {
     visitStatus: index === 0 ? null : "confirmed",
     createdAt: "2032-06-01T00:00:00.000Z",
   });
+  for (const length of [0, 19, 20, 21, 200]) {
+    const result = requestsAnswer(
+      Array.from({ length }, (_, i) => receipt(i)),
+      APP,
+    );
+    expect(result.truncated).toBe(length > 20);
+    expect(result.requests).toHaveLength(Math.min(20, length));
+  }
   const answer = requestsAnswer(
     Array.from({ length: 21 }, (_, index) => receipt(index)),
     APP,

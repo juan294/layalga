@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 
 import {
   createGuestWebMcpTools,
@@ -15,26 +15,34 @@ export function GuestWebMcpRegistration({
 }: {
   options: GuestWebMcpOption[];
 }) {
-  const currentOptions = useRef(options);
   useEffect(() => {
-    currentOptions.current = options;
+    // A caller can retain a tool after its registration has been removed.
+    let active = true;
+    function requireVisibleSearch() {
+      if (!active)
+        throw new Error("Search changed. Read the visible options again.");
+    }
+    const unregister = registerWebMcpTools(
+      document,
+      createGuestWebMcpTools({
+        bookingAvailable: options.length > 0,
+        options: () => {
+          requireVisibleSearch();
+          return options;
+        },
+        prepareBooking: (value) =>
+          prepareGuestBookingInDocument(document, value),
+        prepareSearch: (value) => {
+          requireVisibleSearch();
+          prepareGuestSearchInDocument(document, value);
+        },
+      }),
+    );
+    return () => {
+      active = false;
+      unregister();
+    };
   }, [options]);
-  const bookingAvailable = options.length > 0;
-  useEffect(
-    () =>
-      registerWebMcpTools(
-        document,
-        createGuestWebMcpTools({
-          bookingAvailable,
-          options: () => currentOptions.current,
-          prepareBooking: (value) =>
-            prepareGuestBookingInDocument(document, value),
-          prepareSearch: (value) =>
-            prepareGuestSearchInDocument(document, value),
-        }),
-      ),
-    [bookingAvailable],
-  );
   return null;
 }
 

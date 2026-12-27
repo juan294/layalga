@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import postgres from "postgres";
+import { localAdmin, localWebDatabase } from "@/test-support/local-supabase";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { FakeClock } from "../clock";
 import { EmailNotSentError } from "./ses-client";
 import {
   registerGuestContact,
   loadGuestContact,
+  mintGuestCapability,
+  loadLiveGuestContact,
+  listAccountEmailState,
   inspectGuestVerification,
   verifyGuestContact,
   resolveGuestReturnCapability,
@@ -16,11 +20,10 @@ import {
   loadGuestDeliveryFacts,
 } from "./guest-outbox";
 
-const db = postgres(
+const connection =
   process.env.DATABASE_URL ??
-    "postgresql://postgres:postgres@127.0.0.1:54622/postgres",
-  { prepare: false, max: 5 },
-);
+  "postgresql://postgres:postgres@127.0.0.1:54622/postgres";
+const db = postgres(connection, { prepare: false, max: 5 });
 const secret = "guest-delivery-test-secret-at-least-32-bytes";
 const clock = () => new FakeClock(new Date("2026-09-10T09:00:00Z"));
 afterAll(() => db.end({ timeout: 5 }));
@@ -54,7 +57,385 @@ async function chase(f: Awaited<ReturnType<typeof fixture>>, now: Date) {
   return { visitId, jobId, notificationId };
 }
 
+describe("recovering a verified email", () => {
+  const attempt = "ab".repeat(32);
+  async function setup() {
+    const f = await fixture(),
+      time = clock();
+    const input = {
+      ...f,
+      email: "recovery@example.test",
+      locale: "en",
+      consent: true,
+    } as const;
+    await registerGuestContact(db, input, time, secret);
+    const [row] =
+      await db`select id from guest_contacts where invitation_id=${f.invitationId}`;
+    const live = await loadLiveGuestContact(db, row!.id, time.now());
+    const cap = mintGuestCapability(live!, "verify", time.now(), secret);
+    const verify = (value = attempt) =>
+      verifyGuestContact(db, cap, time, secret, {
+        mode: "submit",
+        attempt: value,
+      });
+    const recover = (value = attempt, raw = cap) =>
+      verifyGuestContact(db, raw, time, secret, {
+        mode: "check",
+        attempt: value,
+      });
+    const proof = async () =>
+      (
+        await db`select verification_attempt_hash,verified_return_expires_at from guest_contacts where id=${row!.id}`
+      )[0]!;
+    return { f, input, time, cap, id: row!.id, verify, recover, proof };
+  }
+  it("recovers only the original browser's verified generation with its original expiry", async () => {
+    const { f, cap, time, id, verify, recover, proof } = await setup();
+    try {
+      expect(await recover()).toBeNull();
+      expect(await verify("short")).toBeNull();
+      await db`update invitations set link_token_expires_at=${new Date(time.now().getTime() + 3600000).toISOString()} where id=${f.invitationId}`;
+      const [a, b] = await Promise.all([verify(), verify()]);
+      const session = a ?? b;
+      expect([a, b].filter(Boolean)).toHaveLength(1);
+      expect(await inspectGuestVerification(db, cap, time, secret)).toBeNull();
+      expect(await verify()).toBeNull();
+      expect(await recover("cd".repeat(32))).toBeNull();
+      expect(await recover(attempt, cap + "x")).toBeNull();
+      const p = await proof();
+      expect(p.verification_attempt_hash).toMatch(/^[a-f0-9]{64}$/);
+      expect(p.verification_attempt_hash).not.toBe(attempt);
+      expect(p.verified_return_expires_at.getTime()).toBe(
+        time.now().getTime() + 3600000,
+      );
+      expect(await loadLiveGuestContact(db, id, time.now())).not.toHaveProperty(
+        "verification_attempt_hash",
+      );
+      time.advance(1000);
+      await db`update invitations set link_token_expires_at=link_token_expires_at+interval '2 months' where id=${f.invitationId}`;
+      expect(await Promise.all([recover(), recover()])).toEqual([
+        session,
+        session,
+      ]);
+      const earlier = new Date(time.now().getTime() + 20000).toISOString();
+      await db`update invitations set link_token_expires_at=${earlier} where id=${f.invitationId}`;
+      const shorter = await recover();
+      expect(
+        (
+          await resolveGuestReturnCapability(
+            db,
+            shorter!.capability,
+            time,
+            secret,
+          )
+        )?.expiresAt,
+      ).toBe(earlier);
+      expect(await proof()).toEqual(p);
+      expect(
+        await db`select status from guest_email_outbox where contact_id=${id}`,
+      ).toEqual([{ status: "cancelled" }]);
+      await db`update guest_contacts set verified_at=clock_timestamp()-interval '15 minutes' where id=${id}`;
+      expect(await recover()).toBeNull();
+    } finally {
+      await db`delete from homes where id=${f.homeId}`;
+    }
+  });
+  it("rejects replaced, unproven, disabled and prior generations without more mail", async () => {
+    const { f, time, input, id, cap, verify, recover, proof } = await setup();
+    try {
+      expect(await verify()).toBeTruthy();
+      await db`update guest_contacts set generation=generation+1 where id=${id}`;
+      expect(await recover()).toBeNull();
+      const updated = await loadLiveGuestContact(db, id, time.now());
+      expect(
+        await recover(
+          attempt,
+          mintGuestCapability(updated!, "verify", time.now(), secret),
+        ),
+      ).toBeNull();
+      await registerGuestContact(db, input, time, secret);
+      const cleared = {
+        verification_attempt_hash: null,
+        verified_return_expires_at: null,
+      };
+      expect(await proof()).toEqual(cleared);
+      const row = await loadLiveGuestContact(db, id, time.now());
+      const raw = mintGuestCapability(row!, "verify", time.now(), secret);
+      expect(
+        await verifyGuestContact(db, raw, time, secret, {
+          mode: "submit",
+          attempt,
+        }),
+      ).toBeTruthy();
+      await db`update invitations set link_token=gen_random_uuid()::text where id=${f.invitationId}`;
+      expect(await recover(attempt, raw)).toBeNull();
+      await disableGuestContact(db, f, time);
+      expect(await proof()).toEqual(cleared);
+      expect(await recover(attempt, raw)).toBeNull();
+      expect(await inspectGuestVerification(db, cap, time, secret)).toBeNull();
+      expect(
+        await db`select id from guest_email_outbox where contact_id=${id}`,
+      ).toHaveLength(2);
+    } finally {
+      await db`delete from homes where id=${f.homeId}`;
+    }
+  });
+  it.each(["link", "consent", "expiry", "recovery"])(
+    "rechecks %s after waiting behind a real lock",
+    async (change) => {
+      const { f, time, id, verify, recover } = await setup();
+      try {
+        if (change === "recovery") expect(await verify()).toBeTruthy();
+        let work: ReturnType<typeof verify> | undefined;
+        await db.begin(async (tx) => {
+          const [owner] = await tx`select pg_backend_pid() as pid`;
+          if (change === "consent")
+            await tx`select id from guest_contacts where id=${id} for update`;
+          else
+            await tx`select id from invitations where id=${f.invitationId} for update`;
+          work = change === "recovery" ? recover() : verify();
+          await expect
+            .poll(
+              async () => {
+                const [row] =
+                  await tx`select exists(select 1 from pg_stat_activity where ${owner!.pid}=any(pg_blocking_pids(pid))) as blocked`;
+                return row!.blocked;
+              },
+              { interval: 20, timeout: 3000 },
+            )
+            .toBe(true);
+          if (change === "expiry") time.advance(86_400_000);
+          else if (change === "consent")
+            await tx`update guest_contacts set consent=false where id=${id}`;
+          else
+            await tx`update invitations set link_token=gen_random_uuid()::text where id=${f.invitationId}`;
+        });
+        expect(await work).toBeNull();
+        const [row] =
+          await db`select verified_at is not null as done from guest_contacts where id=${id}`;
+        expect(row!.done).toBe(change === "recovery");
+        expect(
+          await db`select status from guest_email_outbox where contact_id=${id}`,
+        ).toEqual([{ status: change === "recovery" ? "cancelled" : "queued" }]);
+      } finally {
+        await db`delete from homes where id=${f.homeId}`;
+      }
+    },
+  );
+  it("uses the application driver's timestamp format to cap a recovered return", async () => {
+    const { f, time, cap, id } = await setup();
+    const app = localWebDatabase();
+    try {
+      const original = new Date(time.now().getTime() + 5 * 60000);
+      await db`update invitations set link_token_expires_at=${original.toISOString()} where id=${f.invitationId}`;
+      const verified = await verifyGuestContact(app.db, cap, time, secret, {
+        mode: "submit",
+        attempt,
+      });
+      expect(verified).toBeTruthy();
+      await db`update invitations set link_token_expires_at=link_token_expires_at+interval '2 months' where id=${f.invitationId}`;
+      const recover = () =>
+        verifyGuestContact(app.db, cap, time, secret, {
+          mode: "check",
+          attempt,
+        });
+      time.advance(1000);
+      expect(await recover()).toEqual(verified);
+      time.set(original);
+      expect(await recover()).toBeNull();
+      expect(
+        await db`select id from guest_email_outbox where contact_id=${id}`,
+      ).toHaveLength(1);
+    } finally {
+      await app.sql.end();
+      await db`delete from homes where id=${f.homeId}`;
+    }
+  });
+  it("does not recover a legacy success or grant agent access to the proof", async () => {
+    const { f, cap, time, recover, proof } = await setup();
+    try {
+      expect(await verifyGuestContact(db, cap, time, secret)).toBeTruthy();
+      expect(await recover()).toBeNull();
+      expect(await proof()).toEqual({
+        verification_attempt_hash: null,
+        verified_return_expires_at: null,
+      });
+      // Test each grant directly. SET ROLE can itself be denied to the test login.
+      const granted = await db`select role_name,column_name
+        from unnest(array['anon','authenticated','service_role','layalga_agent_runtime']) role_name,
+        unnest(array['verification_attempt_hash','verified_return_expires_at']) column_name
+        where has_column_privilege(role_name,'public.guest_contacts',column_name,'SELECT,INSERT,UPDATE')`;
+      expect(granted).toHaveLength(0);
+      const agent = localAdmin("layalga_agent_runtime");
+      try {
+        expect(await agent`select current_user`).toEqual([
+          { current_user: "layalga_agent_runtime" },
+        ]);
+        await expect(
+          agent`select verification_attempt_hash,verified_return_expires_at from public.guest_contacts limit 1`,
+        ).rejects.toMatchObject({ code: "42501" });
+      } finally {
+        await agent.end();
+      }
+    } finally {
+      await db`delete from homes where id=${f.homeId}`;
+    }
+  });
+});
+
+describe("My visits contact reads", () => {
+  it("uses only the latest delivery in this generation and agrees with a single live invitation", async () => {
+    const f = await fixture(),
+      time = clock(),
+      userId = randomUUID();
+    const email = "guest@example.test";
+    const list = () => listAccountEmailState(db, userId, time);
+    async function check(
+      expected: Awaited<ReturnType<typeof loadGuestContact>>,
+    ) {
+      expect(await list()).toEqual([
+        {
+          invitationId: f.invitationId,
+          familyName: "Private Family",
+          state: expected,
+        },
+      ]);
+      expect(await loadGuestContact(db, f, time)).toEqual(expected);
+    }
+    try {
+      await db`insert into auth.users(id) values (${userId})`;
+      await db`update public.parties set auth_user_id=${userId} where id=${f.partyId}`;
+      await check({ status: "no_contact", email: null, deliveryFailed: false });
+      const input = { ...f, email, consent: true, locale: "en" } as const;
+      await registerGuestContact(db, input, time, secret);
+      await registerGuestContact(db, input, time, secret);
+      // Older generation arrives later. Within generation 2 the larger ID wins a tie.
+      const [oldest, latest] = [randomUUID(), randomUUID()].sort();
+      await db`update public.guest_email_outbox set status='failed', error_name='UnknownDelivery',
+        created_at=created_at+interval '1 hour' where home_id=${f.homeId} and generation=1`;
+      await db`update public.guest_email_outbox set id=${oldest!}, status='sent'
+        where home_id=${f.homeId} and generation=2`;
+      await db`insert into public.guest_email_outbox(id,home_id,contact_id,generation,kind,source_id,status,error_name,available_at,created_at)
+        select ${latest!},home_id,contact_id,generation,kind,gen_random_uuid(),'failed','NotSent',available_at,created_at
+        from public.guest_email_outbox where id=${oldest!}`;
+      await check({ status: "unverified", email, deliveryFailed: true });
+      await db`update public.guest_email_outbox set error_name='UnknownDelivery' where id=${latest!}`;
+      await check({
+        status: "unverified",
+        email,
+        deliveryFailed: false,
+        deliveryUnknown: true,
+      });
+      await db`update public.guest_email_outbox set created_at=created_at+interval '1 minute' where id=${oldest!}`;
+      await check({ status: "unverified", email, deliveryFailed: false });
+      await disableGuestContact(db, f, time);
+      await check({ status: "disabled", email, deliveryFailed: false });
+      await registerGuestContact(
+        db,
+        { ...input, verifiedGoogle: true },
+        time,
+        secret,
+      );
+      await check({ status: "enabled", email, deliveryFailed: false });
+      await expect(
+        db`update public.invitations set link_token=null where id=${f.invitationId}`,
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint_name: "invitations_link_lifecycle_check",
+      });
+      await db`update public.invitations set link_token=null, link_token_expires_at=null where id=${f.invitationId}`;
+      expect(await list()).toEqual([]);
+      await expect(loadGuestContact(db, f, time)).rejects.toMatchObject({
+        code: "unavailable",
+      });
+    } finally {
+      await db`delete from public.homes where id=${f.homeId}`;
+      await db`delete from auth.users where id=${userId}`;
+    }
+  });
+
+  it("limits the current owner's eligible invitations after filtering", async () => {
+    const f = await fixture(),
+      userId = randomUUID();
+    try {
+      await db`insert into auth.users(id) values (${userId})`;
+      await db`update public.parties set auth_user_id=${userId} where id=${f.partyId}`;
+      await db`update public.invitations set link_token_revoked_at=now() where id=${f.invitationId}`;
+      const invitations = await db<
+        { id: string; ordinal: number }[]
+      >`insert into public.invitations(home_id, host_id, party_id, raw_message, created_at, status, link_token, link_token_expires_at)
+        select ${f.homeId},${f.hostId},${f.partyId},n::text,'2026-09-10'::timestamptz+n*interval '1 second',
+          case when n=103 then 'cancelled' else 'tentative' end, gen_random_uuid()::text,
+          case when n=102 then '2026-09-10'::timestamptz else '2027-01-01'::timestamptz end
+        from generate_series(1,103) n returning id,raw_message::int as ordinal`;
+      const expected = invitations
+        .filter(({ ordinal }) => ordinal >= 2 && ordinal <= 101)
+        .sort((a, b) => b.ordinal - a.ordinal);
+      const list = () => listAccountEmailState(db, userId, clock());
+      expect((await list()).map((item) => item.invitationId)).toEqual(
+        expected.map((row) => row.id),
+      );
+      await db`update public.parties set auth_user_id=null where id=${f.partyId}`;
+      expect(await list()).toEqual([]);
+    } finally {
+      await db`delete from public.homes where id=${f.homeId}`;
+      await db`delete from auth.users where id=${userId}`;
+    }
+  });
+});
+
 describe("consented guest delivery", () => {
+  it("only reports visible visits that still belong to this home and remain active", async () => {
+    const a = await fixture(),
+      b = await fixture(),
+      time = clock();
+    try {
+      const first = await chase(a, time.now()),
+        other = await chase(b, time.now());
+      expect(await loadGuestDeliveryFacts(db, a.homeId, time, [])).toEqual([]);
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, [other.visitId]),
+      ).toEqual([]);
+      const selected = [first.visitId, other.visitId];
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toEqual([
+        { visitId: first.visitId, status: "no_contact", sentAt: null },
+      ]);
+      emailEnv();
+      const enroll = (email: string) =>
+        registerGuestContact(
+          db,
+          { ...a, email, locale: "en", consent: true, verifiedGoogle: true },
+          time,
+          secret,
+        );
+      await enroll("initial@example.test");
+      const record =
+        () => db`insert into public.guest_email_outbox(home_id,contact_id,generation,kind,source_id,status,available_at,created_at)
+      select home_id,id,generation,'reconfirm_chase',${first.notificationId},'queued',now(),now() from public.guest_contacts where invitation_id=${a.invitationId}`;
+      await record();
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toMatchObject([{ status: "queued" }]);
+      await enroll("current@example.test");
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toMatchObject([{ status: "ready" }]);
+      await record();
+      await db`update public.guest_email_outbox set status='failed',error_name='UnknownDelivery' where home_id=${a.homeId} and generation=2`;
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toMatchObject([{ status: "unknown" }]);
+      await db`update public.visits set status='cancelled' where id=${first.visitId}`;
+      expect(
+        await loadGuestDeliveryFacts(db, a.homeId, time, selected),
+      ).toEqual([]);
+    } finally {
+      await db`delete from public.homes where id in (${a.homeId},${b.homeId})`;
+    }
+  });
+
   it.each(["verification", "reconfirm_chase"] as const)(
     "quarantines a provider-accepted %s whose response was lost without resending",
     async (kind) => {

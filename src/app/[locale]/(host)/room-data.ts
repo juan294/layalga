@@ -62,6 +62,7 @@ export interface HostCalendarFeed {
   id: string;
   label: string;
   locale: "en" | "es";
+  createdAt: string;
 }
 
 export interface HostRoomLedgerData {
@@ -193,8 +194,8 @@ export async function loadHostRoomLedger(
       group by proposal.id
       order by proposal.created_at, proposal.id
     `,
-    sql<{ id: string; label: string; locale: "en" | "es" }[]>`
-      select id, label, locale
+    sql<HostCalendarFeed[]>`
+      select id, label, locale, created_at::text as "createdAt"
       from public.calendar_feeds
       where home_id = ${homeId} and revoked_at is null
       order by created_at, id
@@ -246,7 +247,10 @@ export async function loadHostRoomLedger(
       summary: proposal.summary,
       roomLabels: proposal.room_labels,
     })),
-    feeds,
+    feeds: feeds.map((feed) => ({
+      ...feed,
+      createdAt: new Date(feed.createdAt).toISOString(),
+    })),
   };
 }
 

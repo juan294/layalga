@@ -3,7 +3,14 @@ import postgres from "postgres";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeClock } from "../clock";
-import { withdrawInvitation } from "./cancellation";
+import { localWebDatabase } from "@/test-support/local-supabase";
+import { checkGuestCancellation, withdrawInvitation } from "./cancellation";
+import { findInvitationByToken, issueLinkToken } from "./invitations";
+import {
+  loadLiveGuestContact,
+  mintGuestCapability,
+  registerGuestContact,
+} from "@/core/notifications/guest-contact";
 import { confirmVisit, createTemporaryHold, rescheduleVisit } from "./holds";
 import { runAgentTask } from "@/agent/run-task";
 import { ScriptedModel } from "@/agent/scripted-model";
@@ -20,6 +27,8 @@ const db = postgres(
   { prepare: false, max: 5 },
 );
 const clock = new FakeClock(new Date("2026-09-01T10:00:00Z"));
+const web = localWebDatabase();
+afterAll(() => web.sql.end({ timeout: 5 }));
 afterAll(() => db.end({ timeout: 5 }));
 
 async function fixture() {
@@ -34,6 +43,207 @@ async function fixture() {
   await db`insert into public.rooms (home_id, name, beds, guest_label, floor_label, sleeping_arrangement, maximum_capacity, inventory_state) values (${homeId}, 'Room', 2, 'Room', 'Ground', 'Double', 2, 'available')`;
   return { homeId, hostId, partyId, invitationId };
 }
+
+async function guestReview(
+  f: Awaited<ReturnType<typeof fixture>>,
+  kind: "token" | "session",
+) {
+  const { token, hash } = issueLinkToken();
+  await db`update public.invitations set link_token=${hash},link_token_expires_at=clock_timestamp()+interval '1 day' where id=${f.invitationId}`;
+  let value = token;
+  if (kind === "session") {
+    await registerGuestContact(db, {
+      ...f,
+      consent: true,
+      verifiedGoogle: true,
+      email: "cancel@example.test",
+      locale: "en",
+    });
+    const [contact] = await db<
+      { id: string }[]
+    >`select id from public.guest_contacts where invitation_id=${f.invitationId}`;
+    const row = await loadLiveGuestContact(db, contact!.id, new Date());
+    value = mintGuestCapability(row!, "return", new Date());
+  }
+  return {
+    homeId: f.homeId,
+    invitationId: f.invitationId,
+    actor: { kind: "guest" as const, partyId: f.partyId },
+    expectedVisitId: null,
+    expectedStay: null,
+    access: { kind, value },
+    attempt: "1".repeat(64),
+  };
+}
+
+describe("guest cancellation receipts", () => {
+  it.each(["token", "session"] as const)(
+    "acknowledges one exact %s review after losing the response",
+    async (kind) => {
+      const f = await fixture();
+      try {
+        const base = await guestReview(f, kind);
+        const stay = ["2026-10-02", "2026-10-04"] as const;
+        const visit =
+          kind === "token"
+            ? await createTemporaryHold(db, clock, {
+                invitationId: f.invitationId,
+                adults: 2,
+                stay,
+              })
+            : null;
+        const input = {
+          ...base,
+          expectedVisitId: visit?.visitId ?? null,
+          expectedStay: visit ? stay : null,
+        };
+        const other = { ...input, attempt: "2".repeat(64) };
+        const [first, second] = await Promise.all([
+          withdrawInvitation(web.db, input),
+          withdrawInvitation(web.db, other),
+        ]);
+        expect([first, second].sort()).toEqual(["committed", "noop"]);
+        const winner = first === "committed" ? input : other;
+        const loser = first === "committed" ? other : input;
+        expect(
+          await Promise.all([
+            checkGuestCancellation(web.db, winner),
+            checkGuestCancellation(web.db, winner),
+          ]),
+        ).toEqual([true, true]);
+        for (const changed of [
+          loser,
+          { ...winner, attempt: "bad" },
+          { ...winner, homeId: randomUUID() },
+          { ...winner, invitationId: randomUUID() },
+          {
+            ...winner,
+            actor: { kind: "guest" as const, partyId: randomUUID() },
+          },
+          { ...winner, expectedVisitId: randomUUID() },
+          { ...winner, expectedStay: ["2026-10-03", "2026-10-05"] as const },
+          { ...winner, access: { kind, value: "another-credential" } },
+        ])
+          expect(await checkGuestCancellation(web.db, changed)).toBe(false);
+        if (kind === "token")
+          expect(
+            await findInvitationByToken(db, input.access.value),
+          ).toBeNull();
+        const audits =
+          await db`select payload, run_id from public.audit_events where home_id=${f.homeId} and kind='invitation_cancelled'`;
+        expect(audits).toHaveLength(1);
+        expect(audits[0]!.run_id).toBeNull();
+        const payload = audits[0]!.payload;
+        expect(Object.keys(payload).sort()).toEqual([
+          "attemptHash",
+          "invitationId",
+          "partyId",
+          "visitId",
+        ]);
+        expect(
+          Boolean(
+            /^[0-9a-f]{64}$/.test(payload.attemptHash) &&
+            payload.attemptHash !== winner.attempt,
+          ),
+        ).toBe(true);
+        const audit = JSON.stringify(payload);
+        expect(
+          [winner.access.value, winner.attempt, ...stay].some((raw) =>
+            audit.includes(raw),
+          ),
+        ).toBe(false);
+        await db`update public.audit_events set created_at=clock_timestamp()-interval '15 minutes' where home_id=${f.homeId} and kind='invitation_cancelled'`;
+        expect(await checkGuestCancellation(web.db, winner)).toBe(false);
+      } finally {
+        await db`delete from public.homes where id=${f.homeId}`;
+      }
+    },
+  );
+
+  it.each([
+    "token",
+    "expired",
+    "generation",
+    "consent",
+    "fingerprint",
+  ] as const)(
+    "rechecks %s after waiting behind a concurrent household write",
+    async (change) => {
+      const f = await fixture();
+      try {
+        const input = await guestReview(
+          f,
+          change === "token" || change === "expired" ? "token" : "session",
+        );
+        let submission!: ReturnType<typeof withdrawInvitation>;
+        await db.begin(async (tx) => {
+          const [owner] =
+            await tx`select pg_backend_pid() as pid,pg_advisory_xact_lock(hashtextextended(${f.homeId}::text,0))`;
+          submission = withdrawInvitation(web.db, input);
+          await expect
+            .poll(async () => {
+              const [row] =
+                await tx`select exists(select 1 from pg_stat_activity where ${owner!.pid}=any(pg_blocking_pids(pid))) as blocked`;
+              return row!.blocked;
+            })
+            .toBe(true);
+          expect(await checkGuestCancellation(web.db, input)).toBe(false);
+          if (change === "generation")
+            await tx`update public.guest_contacts set generation=generation+1 where invitation_id=${f.invitationId}`;
+          else if (change === "consent")
+            await tx`update public.guest_contacts set consent=false where invitation_id=${f.invitationId}`;
+          else if (change === "expired")
+            await tx`update public.invitations set link_token_expires_at=clock_timestamp() where id=${f.invitationId}`;
+          else
+            await tx`update public.invitations set link_token=${issueLinkToken().hash} where id=${f.invitationId}`;
+        });
+        expect(await submission).toBe("denied");
+        const [row] =
+          await db`select link_token_revoked_at, status='cancelled' as cancelled,
+        (select count(*)::int from public.audit_events where home_id=${f.homeId}) as audits,
+        (select count(*)::int from public.visits where home_id=${f.homeId}) as visits,
+        (select count(*)::int from public.guest_email_outbox where home_id=${f.homeId}) as emails
+        from public.invitations where id=${f.invitationId}`;
+        expect(row).toEqual({
+          link_token_revoked_at: null,
+          cancelled: false,
+          audits: 0,
+          visits: 0,
+          emails: 0,
+        });
+      } finally {
+        await db`delete from public.homes where id=${f.homeId}`;
+      }
+    },
+  );
+
+  it.each(["host", "account", "legacy"])(
+    "does not mint a proof for %s withdrawals",
+    async (kind) => {
+      const f = await fixture();
+      try {
+        const guest = await guestReview(f, "token");
+        const { access, attempt, ...review } = guest;
+        await withdrawInvitation(
+          db,
+          kind === "host"
+            ? { ...review, actor: { kind: "host", hostId: f.hostId } }
+            : kind === "account"
+              ? review
+              : { ...review, access },
+        );
+        expect(await checkGuestCancellation(db, { ...guest, attempt })).toBe(
+          false,
+        );
+        const [audit] =
+          await db`select payload ? 'attemptHash' as proof from public.audit_events where home_id=${f.homeId} and kind='invitation_cancelled'`;
+        expect(audit!.proof).toBe(false);
+      } finally {
+        await db`delete from public.homes where id=${f.homeId}`;
+      }
+    },
+  );
+});
 
 describe("authorized cancellation and withdrawal", () => {
   it("withdraws an in-flight pre-hold request without letting it create a decision later", async () => {

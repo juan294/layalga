@@ -1,4 +1,8 @@
 import {
+  issueCalendarFeedAction,
+  revokeCalendarFeedAction,
+} from "@/app/[locale]/(host)/calendar-actions";
+import {
   applyRoomProposalAction,
   cancelPrivateBlockAction,
   createPrivateBlockAction,
@@ -28,10 +32,12 @@ import styles from "./room-ledger.module.css";
 export function RoomLedger({
   locale,
   data,
+  feedOwner,
   labels,
 }: {
   locale: "en" | "es";
   data: HostRoomLedgerData;
+  feedOwner: { id: string; homeId: string; timeZone: string };
   labels: RoomLedgerLabels;
 }) {
   const manageableRooms = data.rooms.filter(isManageableRoom);
@@ -156,6 +162,7 @@ export function RoomLedger({
                 <RoomActionForm
                   labels={labels.feedback}
                   action={cancelPrivateBlockAction}
+                  stayStart={block.start}
                 >
                   <input name="locale" type="hidden" value={locale} />
                   <input name="blockId" type="hidden" value={block.id} />
@@ -218,6 +225,7 @@ export function RoomLedger({
                 <RoomActionForm
                   labels={labels.feedback}
                   action={removeRoomOverrideAction}
+                  stayStart={control.start}
                 >
                   <input name="locale" type="hidden" value={locale} />
                   <input name="overrideId" type="hidden" value={control.id} />
@@ -272,6 +280,7 @@ export function RoomLedger({
                   <RoomActionForm
                     labels={labels.feedback}
                     action={applyRoomProposalAction}
+                    stayStart={proposal.start}
                   >
                     <input name="locale" type="hidden" value={locale} />
                     <input
@@ -284,6 +293,7 @@ export function RoomLedger({
                   <RoomActionForm
                     labels={labels.feedback}
                     action={dismissRoomProposalAction}
+                    stayStart={proposal.start}
                   >
                     <input name="locale" type="hidden" value={locale} />
                     <input
@@ -302,7 +312,14 @@ export function RoomLedger({
         )}
       </section>
 
-      <CalendarFeedControls feeds={data.feeds} locale={locale} />
+      <CalendarFeedControls
+        key={`${feedOwner.homeId}:${feedOwner.id}`}
+        timeZone={feedOwner.timeZone}
+        issue={issueCalendarFeedAction.bind(null, feedOwner)}
+        revokeAction={revokeCalendarFeedAction.bind(null, feedOwner)}
+        feeds={data.feeds}
+        locale={locale}
+      />
     </div>
   );
 }

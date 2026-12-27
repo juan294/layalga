@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { getTranslations } from "next-intl/server";
 import english from "../../../messages/en.json";
 import spanish from "../../../messages/es.json";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -106,27 +107,40 @@ describe("guest email preferences", () => {
     const html = renderToStaticMarkup(
       await GuestEmailPreferences({
         locale: "en",
-        context: { kind: "session" },
+        context: { kind: "session", invitationId: "invitation" },
       }),
     );
     expect(html).toContain('role="alert">deliveryFailed');
   });
-  it("reuses an account page's owned read context without another identity lookup", async () => {
-    mocks.load.mockResolvedValue({ status: "no_contact", email: null });
-    const authority = {
-      invitationId: "owned-invitation",
-      homeId: "owned-home",
-      partyId: "owned-party",
-    };
+  it("renders a checked account row without another identity or contact lookup", async () => {
     const html = renderToStaticMarkup(
-      await AuthorizedGuestEmailPreferences({
-        locale: "en",
-        context: { kind: "account", invitationId: authority.invitationId },
-        resolved: { authority, verifiedEmail: "verified@example.com" },
-      }),
+      <AuthorizedGuestEmailPreferences
+        locale="en"
+        context={{ kind: "account", invitationId: "owned-invitation" }}
+        invitationId="owned-invitation"
+        verifiedEmail="verified@example.com"
+        state={{ status: "enabled", email: "verified@example.com" }}
+        t={await getTranslations({ locale: "en", namespace: "GuestEmail" })}
+      />,
     );
     expect(mocks.resolve).not.toHaveBeenCalled();
-    expect(mocks.load).toHaveBeenCalledWith("db", authority);
+    expect(mocks.load).not.toHaveBeenCalled();
     expect(html).toContain("guest-email-owned-invitation");
+    expect(html).toContain('role="status">enabled');
+  });
+  it("does not offer an email address or action for an unavailable row", async () => {
+    const html = renderToStaticMarkup(
+      <AuthorizedGuestEmailPreferences
+        locale="en"
+        context={{ kind: "account", invitationId: "unavailable-invitation" }}
+        invitationId="unavailable-invitation"
+        verifiedEmail="private@example.test"
+        state={null}
+        t={await getTranslations({ locale: "en", namespace: "GuestEmail" })}
+      />,
+    );
+    expect(html).toContain("unavailable");
+    expect(html).not.toContain("private@example.test");
+    expect(html).not.toContain("<form");
   });
 });

@@ -229,3 +229,8 @@ Release v1.3.2 uses main `90b68385a590144d6d44cd7dd41298180b2d182c`. The web dep
 Production verification found that the queued-run lifetime had two distinct clocks and two distinct process lifetimes. The direct AgentCore handler acknowledged an accepted run before its execution promise settled, so the invocation could finish before the worker. Keeping that request open exposed the second problem: claim eligibility, heartbeats, deadlines, and stale-run recovery used the household clock. A guided demo advances that clock by days, so recovery could reclaim an active real-time worker. Operational lease timestamps now use PostgreSQL `now()`. Household facts and scheduling behavior continue to use the injected household clock.
 
 The [protected production workflow](https://github.com/juan294/layalga/actions/runs/34583050263) passed the guided demo and all nine probes against the exact deployed SHA. The host capture and interrupt-resume paths both recorded `executedOn = "agentcore"`; the capture searched memory; SES, concurrency, guest isolation, room coordination, and cleanup assertions passed. Final health reported zero stale runs, stale jobs, or retrying jobs.
+
+## Dependency addendum: 2026-12-13
+
+The bundle size note above records that `build-agent-bundle.sh` writes `overrides: {"@tobilu/qmd": "false"}`. That entry is gone. `@tobilu/qmd` is now only an optional peer of the Strands SDK, so neither the repository lockfile nor the lockfile-free bundle install adds it. A rebuilt bundle contains no `@tobilu/qmd`, `node-llama-cpp`, `tar` or `better-sqlite3`.
+

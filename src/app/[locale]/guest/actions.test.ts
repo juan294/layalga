@@ -56,6 +56,52 @@ describe("guest session actions", () => {
     });
   });
 
+  it("keeps unavailable identity and data reads distinct from invalid criteria", async () => {
+    const read = () =>
+      findGuestOptionsSession(
+        invitationId,
+        { status: "idle", options: [] },
+        optionForm(),
+      );
+    mocks.getCurrentGuestInvitation.mockRejectedValueOnce(new Error("offline"));
+    await expect(read()).resolves.toEqual({
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: {
+        from: "2026-09-18",
+        to: "2026-09-20",
+        nights: 2,
+        adults: 2,
+        children: 1,
+        pets: 0,
+      },
+    });
+    mocks.findGuestOptionsForAuthority.mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    await expect(read()).resolves.toEqual({
+      status: "error",
+      options: [],
+      error: "unavailable",
+      criteria: {
+        from: "2026-09-18",
+        to: "2026-09-20",
+        nights: 2,
+        adults: 2,
+        children: 1,
+        pets: 0,
+      },
+    });
+    await expect(
+      findGuestOptionsSession(
+        invitationId,
+        { status: "idle", options: [] },
+        new FormData(),
+      ),
+    ).resolves.toMatchObject({ error: "invalid" });
+  });
+
   it("finds options with authority derived from the guest session", async () => {
     mocks.findGuestOptionsForAuthority.mockResolvedValue({
       status: "success",
@@ -63,6 +109,7 @@ describe("guest session actions", () => {
     });
 
     const result = await findGuestOptionsSession(
+      invitationId,
       { status: "idle", options: [] },
       optionForm(),
     );
@@ -86,7 +133,7 @@ describe("guest session actions", () => {
     mocks.submitGuestVisitForAuthority.mockResolvedValue({ runId: "run-1" });
 
     await expect(
-      submitGuestVisitSession({ status: "idle" }, submitForm()),
+      submitGuestVisitSession(invitationId, { status: "idle" }, submitForm()),
     ).rejects.toMatchObject({ digest: "NEXT_REDIRECT;test" });
 
     expect(mocks.submitGuestVisitForAuthority).toHaveBeenCalledWith(
@@ -113,7 +160,7 @@ describe("guest session actions", () => {
     form.set("message", "Llegaremos un día después");
 
     await expect(
-      requestGuestChangeSession({ status: "idle" }, form),
+      requestGuestChangeSession(invitationId, { status: "idle" }, form),
     ).rejects.toMatchObject({
       digest: "NEXT_REDIRECT;test",
     });
@@ -142,7 +189,7 @@ describe("guest session actions", () => {
       form.set("message", message);
 
       await expect(
-        requestGuestChangeSession({ status: "idle" }, form),
+        requestGuestChangeSession(invitationId, { status: "idle" }, form),
       ).resolves.toEqual({ status: "error", error });
     }
     expect(mocks.loadGuestInvitation).not.toHaveBeenCalled();
@@ -155,7 +202,9 @@ describe("guest session actions", () => {
     const form = new FormData();
     form.set("locale", "en");
 
-    await expect(reconfirmGuestSession(form)).rejects.toMatchObject({
+    await expect(
+      reconfirmGuestSession(invitationId, form),
+    ).rejects.toMatchObject({
       digest: "NEXT_REDIRECT;test",
     });
 
@@ -166,27 +215,37 @@ describe("guest session actions", () => {
     expect(mocks.redirect).toHaveBeenCalledWith("/en/guest");
   });
 
-  it("returns early from every action without a guest session", async () => {
-    mocks.getCurrentGuestInvitation.mockResolvedValue(null);
+  it.each([null, { invitationId: "another-invitation" }])(
+    "never uses an expired or switched session (%j) for an open invitation",
+    async (session) => {
+      mocks.getCurrentGuestInvitation.mockResolvedValue(session);
 
-    await expect(
-      findGuestOptionsSession({ status: "idle", options: [] }, optionForm()),
-    ).resolves.toEqual({ status: "error", options: [], error: "not_found" });
-    await expect(
-      submitGuestVisitSession({ status: "idle" }, submitForm()),
-    ).resolves.toEqual({ status: "error", error: "not_found" });
-    await expect(
-      requestGuestChangeSession({ status: "idle" }, new FormData()),
-    ).resolves.toEqual({ status: "idle" });
-    await expect(
-      reconfirmGuestSession(new FormData()),
-    ).resolves.toBeUndefined();
+      await expect(
+        findGuestOptionsSession(
+          invitationId,
+          { status: "idle", options: [] },
+          optionForm(),
+        ),
+      ).resolves.toEqual({ status: "error", options: [], error: "not_found" });
+      await expect(
+        submitGuestVisitSession(invitationId, { status: "idle" }, submitForm()),
+      ).resolves.toEqual({ status: "error", error: "not_found" });
+      const change = new FormData();
+      change.set("message", "Later arrival");
+      await expect(
+        requestGuestChangeSession(invitationId, { status: "idle" }, change),
+      ).rejects.toMatchObject({ digest: "NEXT_REDIRECT;test" });
+      await expect(
+        reconfirmGuestSession(invitationId, new FormData()),
+      ).rejects.toMatchObject({ digest: "NEXT_REDIRECT;test" });
 
-    expect(mocks.findGuestOptionsForAuthority).not.toHaveBeenCalled();
-    expect(mocks.submitGuestVisitForAuthority).not.toHaveBeenCalled();
-    expect(mocks.loadGuestInvitation).not.toHaveBeenCalled();
-    expect(mocks.redirect).not.toHaveBeenCalled();
-  });
+      expect(mocks.findGuestOptionsForAuthority).not.toHaveBeenCalled();
+      expect(mocks.submitGuestVisitForAuthority).not.toHaveBeenCalled();
+      expect(mocks.loadGuestInvitation).not.toHaveBeenCalled();
+      expect(mocks.redirect).toHaveBeenCalledTimes(2);
+      expect(mocks.redirect).toHaveBeenCalledWith("/en/guest");
+    },
+  );
 });
 
 function optionForm(): FormData {

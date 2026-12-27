@@ -23,15 +23,14 @@ import {
 
 import { CaptureInputError } from "@/core/booking/invitations";
 import { recordHostDecision } from "@/core/decisions/host-decision";
+import { RequestLimitError } from "@/core/decisions/resume";
 import { sqlClient } from "@/core/db/client";
 import { getDatabaseConnection } from "@/core/db/client";
 import { forgetPartyMemory } from "@/core/memory/forget";
+import { setHostEmailPings } from "@/core/notifications/host-email-settings";
 import { requireHost } from "@/lib/auth/current-host";
 import { parseServerEnvironment } from "@/lib/server/env";
-import {
-  reportActionError,
-  reportedActionError,
-} from "@/lib/server/action-errors";
+import { reportActionError } from "@/lib/server/action-errors";
 
 export type CaptureState =
   | { status: "idle" }
@@ -138,39 +137,49 @@ export async function retryCapturedInvitationAction(
   }
 }
 
-export async function decideAction(formData: FormData): Promise<void> {
+export type DecisionFeedback = "idle" | "invalid" | "rate" | "active" | "check";
+
+export async function decideAction(
+  _previous: DecisionFeedback,
+  formData: FormData,
+): Promise<DecisionFeedback> {
   const locale = localeValue(formData);
   const host = await requireHost(locale);
-  const decisionId = String(formData.get("decisionId") ?? "");
-  const approved = formData.get("decision") === "approve";
-  const noteValue = String(formData.get("note") ?? "").trim();
-  if (noteValue.length > MAX_DECISION_NOTE_LENGTH) {
-    throw reportedActionError(
-      "host_decision_failed",
-      new Error("Decision note exceeds the supported length"),
-    );
-  }
-  const note = noteValue || undefined;
-  let runId: string | null = null;
+  const id = z.uuid().safeParse(formData.get("decisionId"));
+  const choice = formData.get("decision");
+  const rawNote = formData.get("note") ?? "";
+  if (
+    !id.success ||
+    formData.getAll("decisionId").length !== 1 ||
+    formData.getAll("decision").length !== 1 ||
+    (choice !== "approve" && choice !== "decline") ||
+    formData.getAll("note").length > 1 ||
+    typeof rawNote !== "string" ||
+    rawNote.trim().length > MAX_DECISION_NOTE_LENGTH
+  )
+    return "invalid";
+  const approved = choice === "approve";
+  const note = rawNote.trim() || undefined;
+  let runId: string;
 
   try {
     const decision = await recordHostDecision(getDatabaseConnection().db, {
-      decisionId,
+      decisionId: id.data,
       homeId: host.homeId,
       hostId: host.id,
       approved,
       note,
     });
-    if (!decision) return;
+    if (!decision) {
+      revalidatePath(`/${locale}`);
+      return "idle";
+    }
 
     const run = await getAgentClient().enqueue({
       task: "resume",
       homeId: host.homeId,
       sessionId: decision.agentSessionId,
-      // The deciding host's own locale, so the resumed run's final summary
-      // is written in the language of the host reading the run status
-      // page, not the guest session's language the resumed conversation
-      // continues from (see RESUME_SYSTEM_PROMPT_SUFFIX).
+      // Admission preserves the original locale on replay.
       locale: host.locale,
       responses: [
         {
@@ -181,48 +190,47 @@ export async function decideAction(formData: FormData): Promise<void> {
     });
     runId = run.runId;
   } catch (error) {
-    throw reportedActionError("host_decision_failed", error);
+    revalidatePath(`/${locale}`);
+    if (error instanceof RequestLimitError) return error.reason;
+    reportActionError("host_decision_failed", error);
+    return "check";
   }
-  if (runId) {
-    redirect(
-      `/${locale}/runs/${runId}/status?returnTo=${encodeURIComponent(`/${locale}`)}`,
-    );
-  }
+  redirect(
+    `/${locale}/runs/${runId}/status?returnTo=${encodeURIComponent(`/${locale}`)}`,
+  );
 }
 
+export type HostSettingState = "idle" | "saved" | "check";
+
 export async function updateEmailPingsAction(
+  _previous: HostSettingState,
   formData: FormData,
-): Promise<void> {
+): Promise<HostSettingState> {
   const locale = localeValue(formData);
   const host = await requireHost(locale);
   const emailPings = formData.get("emailPings") === "true";
-  const sql = sqlClient(getDatabaseConnection().db);
-
   try {
-    // host.id comes from the authenticated session, never from form input,
-    // so this always writes the caller's own row.
-    await sql`
-      insert into public.host_notification_settings (host_id, home_id, email_pings)
-      values (${host.id}, ${host.homeId}, ${emailPings})
-      on conflict (host_id) do update
-      set email_pings = excluded.email_pings, updated_at = now()
-    `;
+    const sql = sqlClient(getDatabaseConnection().db);
+    await sql.begin((tx) => setHostEmailPings(tx, host, emailPings));
     revalidatePath(`/${locale}/settings`);
+    return "saved";
   } catch (error) {
     reportActionError("email_settings_update_failed", error);
+    return "check";
   }
 }
 
 export async function forgetPartyMemoryAction(
+  _previous: HostSettingState,
   formData: FormData,
-): Promise<void> {
+): Promise<HostSettingState> {
   const locale = localeValue(formData);
   const host = await requireHost(locale);
   const parsedPartyId = z.uuid().safeParse(formData.get("partyId"));
-  if (!parsedPartyId.success) return;
+  if (!parsedPartyId.success) return "check";
   const config = parseServerEnvironment();
   if (config.memory !== "agentcore" || !config.memoryId || !config.awsRegion) {
-    return;
+    return "check";
   }
 
   try {
@@ -235,7 +243,7 @@ export async function forgetPartyMemoryAction(
       select id from public.parties
       where id = ${parsedPartyId.data} and home_id = ${host.homeId}
     `;
-    if (!party) return;
+    if (!party) return "check";
 
     await forgetPartyMemory(
       connection.db,
@@ -245,8 +253,10 @@ export async function forgetPartyMemoryAction(
       config.awsRegion,
     );
     revalidatePath(`/${locale}/guests`);
+    return "saved";
   } catch (error) {
     reportActionError("memory_forget_failed", error);
+    return "check";
   }
 }
 

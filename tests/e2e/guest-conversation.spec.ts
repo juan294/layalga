@@ -7,6 +7,7 @@ import { decideRequestedStay } from "../../src/core/booking/decide-stay-request"
 import en from "../../messages/en.json" with { type: "json" };
 import es from "../../messages/es.json" with { type: "json" };
 import { evidencePath } from "./helpers/evidence";
+import { pageStatus } from "./helpers/page-status";
 import { test } from "./helpers/household";
 import { createFixtureRequester } from "./helpers/requester";
 
@@ -59,25 +60,38 @@ for (const [locale, copy, device] of [
           : "Dos semanas en julio",
       );
       if (locale === "en") {
+        await chat
+          .getByLabel(copy.GuestConversation.message)
+          .fill("Two adults");
         await chat.getByRole("button", { name, exact: true }).click();
       }
       await expect(chat.getByRole("log")).toContainText(
         locale === "en" ? "How many adults" : "Cuántos adultos",
       );
+      await expect(chat.getByLabel(copy.GuestConversation.message)).toHaveValue(
+        locale === "en" ? "Two adults" : "",
+      );
       await ask(
         locale === "en" ? "Two adults and one child" : "Dos adultos y un niño",
       );
-      await expect(
-        chat.getByRole("list", { name: copy.GuestConversation.options }),
-      ).toBeVisible();
-      await ask(locale === "en" ? "Twin beds" : "Camas individuales");
+      const options = chat.getByRole("list", {
+        name: copy.GuestConversation.options,
+      });
+      await expect(options).toBeVisible();
+      const preference = locale === "en" ? "Twin beds" : "Camas individuales";
+      await chat.getByLabel(copy.GuestConversation.message).fill(preference);
+      await options.getByRole("button").first().click();
+      await expect(chat.getByLabel(copy.GuestConversation.message)).toHaveValue(
+        preference,
+      );
+      await chat
+        .getByRole("button", { name: copy.GuestConversation.compare })
+        .click();
+      await ask(preference);
       await expect(chat.getByRole("log")).toContainText(
         locale === "en" ? "No stays matched" : "Ninguna estancia",
       );
       await ask(locale === "en" ? "Ground floor" : "Planta baja");
-      const options = chat.getByRole("list", {
-        name: copy.GuestConversation.options,
-      });
       await expect(options.getByRole("button").first()).toContainText(
         "Garage Room",
       );
@@ -163,7 +177,7 @@ for (const [locale, copy, device] of [
         await page.unroute("**/en/requests/review");
         await submit();
       }
-      await expect(page.getByRole("status")).toHaveText(
+      await expect(pageStatus(page)).toHaveText(
         copy.StayRequests.status.pending,
       );
       const receipt = new URL(page.url()).pathname;
@@ -235,6 +249,89 @@ for (const [locale, copy, device] of [
 }
 
 test.afterAll(closeDatabase);
+test("late answers keep new edits and reconnect waits for an explicit retry", async ({
+  household,
+  page,
+  context,
+}) => {
+  const requester = await createFixtureRequester(household.db);
+  try {
+    await requester.signIn(context);
+    await page.goto("/en/stays");
+    const chat = page.getByRole("region", { name: en.GuestConversation.title });
+    const input = chat.getByLabel(en.GuestConversation.message);
+    const ask = chat.getByRole("button", {
+      name: en.GuestConversation.ask,
+      exact: true,
+    });
+    const question = "Did the hosts confirm?";
+    const log = chat.getByRole("log");
+    const answers = log.getByText("You have no stay requests yet.");
+    let turns = 0;
+    for (const edits of [
+      ["Second question"],
+      ["Second question", question],
+      [],
+    ]) {
+      await input.fill(question);
+      // Hold the real server reply until the guest has finished editing.
+      await page.route(
+        "**/en/stays",
+        async (route) => {
+          const response = await route.fetch();
+          try {
+            expect(response.status()).toBe(200);
+            await expect(
+              chat.getByRole("button", { name: en.GuestConversation.checking }),
+            ).toBeDisabled();
+            for (const edit of edits) await input.fill(edit);
+          } finally {
+            await route.fulfill({ response });
+          }
+        },
+        { times: 1 },
+      );
+      await ask.click();
+      await expect(answers).toHaveCount(++turns);
+      await expect(input).toHaveValue(edits.at(-1) ?? "");
+    }
+
+    await context.setOffline(true);
+    await input.fill(question);
+    await ask.click();
+    await expect(log).toContainText(en.GuestConversation.unavailable);
+    await expect(input).toHaveValue(question);
+    await expect(
+      chat.getByRole("link", { name: en.GuestConversation.structured }),
+    ).toBeVisible();
+    let posts = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.headers()["next-action"])
+        posts++;
+    });
+    await context.setOffline(false);
+    await page.waitForFunction(() => navigator.onLine);
+    await expect(ask).toBeEnabled();
+    expect(posts).toBe(0);
+    await ask.click();
+    await expect(answers).toHaveCount(turns + 1);
+    await expect(input).toHaveValue("");
+    expect(posts).toBe(1);
+
+    await context.clearCookies();
+    await input.fill(question);
+    await ask.click();
+    await expect(
+      chat.getByRole("link", { name: en.GuestConversation.signInStatus }),
+    ).toBeVisible();
+    await expect(log).toHaveCount(0);
+    await expect(input).toHaveCount(0);
+  } finally {
+    await context.setOffline(false);
+    await requester.cleanup();
+  }
+});
+
 test("a returning guest sees both declined and changed proposals in conversation", async ({
   household,
   page,

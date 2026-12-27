@@ -1,5 +1,6 @@
 import { getTranslations } from "next-intl/server";
 
+import { RecoverableForm } from "@/components/recoverable-action";
 import type { GuestChangeAction } from "@/core/booking/guest-action-input";
 import type { GuestFormAction } from "@/core/booking/guest-actions";
 
@@ -27,7 +28,7 @@ export async function GuestActions({
   return (
     <div className={styles.actionStack}>
       {canReconfirm ? (
-        <form action={reconfirmAction}>
+        <RecoverableForm action={reconfirmAction} target="invitation">
           {token ? <input name="token" type="hidden" value={token} /> : null}
           <input name="locale" type="hidden" value={locale} />
           <GuestActionButton
@@ -36,7 +37,7 @@ export async function GuestActions({
             pendingLabel={t("reconfirming")}
             testId="reconfirm-yes"
           />
-        </form>
+        </RecoverableForm>
       ) : null}
       <GuestChangeForm
         action={requestChangeAction}

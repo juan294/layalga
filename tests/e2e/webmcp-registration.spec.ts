@@ -1,6 +1,7 @@
 import en from "../../messages/en.json" with { type: "json" };
 import type { PublicStayOption } from "../../src/core/booking/public-stay-search";
 import { createFixtureRequester } from "./helpers/requester";
+import { pageStatus } from "./helpers/page-status";
 import { clickAndWaitForPost } from "./helpers/async-actions";
 import { expect, type Page } from "@playwright/test";
 
@@ -140,6 +141,63 @@ test("registers guest WebMCP tools and prepares an exact visible room choice", a
     "invited",
   );
   await expect(page).toHaveURL(new RegExp(`/en/g/${vegaToken}$`));
+
+  const oldBooking = await page.evaluateHandle(() => {
+    const tools = (
+      window as typeof window & {
+        __layalgaWebMcpTools: Map<
+          string,
+          { execute: (data: Record<string, unknown>) => Promise<unknown> }
+        >;
+      }
+    ).__layalgaWebMcpTools;
+    return tools.get("layalga.guest.prepare_booking")!;
+  });
+  await clickAndWaitForPost(page, "find-options");
+  await expect(page.getByTestId("guest-room-option").first()).toBeVisible();
+  await expect(
+    oldBooking.evaluate((tool, input) => tool.execute(input), {
+      stay: option!.stay.join("|"),
+      roomIds: [option!.recommendedRoomIds[0]],
+      acceptOverflow: false,
+    }),
+  ).rejects.toThrow(/search|visible/i);
+  await oldBooking.dispose();
+  await expect(
+    page.locator('[data-testid="guest-room-option"]:checked'),
+  ).toHaveCount(option!.recommendedRoomIds.length);
+
+  const held = Promise.withResolvers<void>();
+  let submits = 0;
+  await page.route(page.url(), async (route) => {
+    if (route.request().method() === "POST") {
+      submits++;
+      await held.promise;
+    }
+    await route.continue();
+  });
+  const find = page.getByTestId("find-options");
+  try {
+    await find.dblclick();
+    await expect(find).toBeDisabled();
+    await expectRegisteredTools(page, [
+      "layalga.guest.prepare_search",
+      "layalga.guest.read_room_options",
+    ]);
+    await expect(
+      executeWebMcpTool(page, "layalga.guest.read_room_options", {}),
+    ).resolves.toMatchObject({ options: [] });
+    await search.locator('[name="adults"]').fill("3");
+  } finally {
+    held.resolve();
+  }
+  await expect(find).toBeEnabled();
+  expect(submits).toBe(1);
+  await expect(page.getByTestId("guest-submit-form")).toHaveCount(0);
+  await expectRegisteredTools(page, [
+    "layalga.guest.prepare_search",
+    "layalga.guest.read_room_options",
+  ]);
 });
 
 async function installWebMcpTestDouble(page: Page): Promise<void> {
@@ -391,9 +449,7 @@ test("public preparation and private receipt tools follow the exact visible sele
     await expect(send).toBeVisible();
     await expectRegisteredTools(page, []);
     await send.click();
-    await expect(page.getByRole("status")).toHaveText(
-      en.StayRequests.status.pending,
-    );
+    await expect(pageStatus(page)).toHaveText(en.StayRequests.status.pending);
     await expectRegisteredTools(page, [status]);
     expect(await executeWebMcpTool(page, status, {})).toEqual({
       status: "pending",

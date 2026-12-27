@@ -14,7 +14,7 @@ import { verifiedGoogleGuestEmail } from "./verified-guest-email";
 
 export type GuestContactContext =
   | { kind: "token"; token: string }
-  | { kind: "session" }
+  | { kind: "session"; invitationId: string }
   | { kind: "account"; invitationId: string };
 
 /** Posted IDs are selectors only. Every path resolves fresh invitation ownership. */
@@ -28,7 +28,9 @@ export async function resolveGuestContactAuthority(
       ? await findInvitationByToken(db, context.token)
       : context.kind === "session"
         ? await getCurrentGuestInvitation().then((session) =>
-            session ? findInvitationById(db, session.invitationId) : null,
+            session && session.invitationId === context.invitationId
+              ? findInvitationById(db, session.invitationId)
+              : null,
           )
         : context.kind === "account" &&
             z.uuid().safeParse(context.invitationId).success

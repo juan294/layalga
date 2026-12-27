@@ -1,3 +1,4 @@
+import { addReceiptHistory } from "@/test-support/receipt-history";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -21,7 +22,12 @@ import { FakeClock } from "@/core/clock";
 import { closeDatabase } from "@/core/db/client";
 import { setPublicListing } from "@/core/booking/public-listings";
 import { searchPublicStays } from "@/core/booking/public-stay-search";
-import { submitStayRequest } from "@/core/booking/stay-requests";
+import { decideRequestedStay } from "@/core/booking/decide-stay-request";
+import { noopJobScheduler } from "@/core/reconfirmation/jobs";
+import {
+  submitStayRequest,
+  listRequesterStayRequests,
+} from "@/core/booking/stay-requests";
 import { resolveAssistant } from "@/lib/auth/assistant-bearer";
 import {
   assistantFixtures,
@@ -270,6 +276,53 @@ afterAll(async () => {
 });
 
 describe("official client", { timeout: 60_000 }, () => {
+  it("signals truncation only when the requester has more than twenty receipts", async () => {
+    const home = await household();
+    const { user, header } = await connected();
+    const own = await request(user, home, criteria, "CANARY-private");
+    const client = await mcpClient(header, "legacy");
+    await addReceiptHistory(db, own.id, 18);
+    const [host] = await db<
+      { id: string }[]
+    >`select id from public.hosts where home_id=${home.homeId} limit 1`;
+    const accepted = await decideRequestedStay(
+      { homeId: home.homeId, id: host!.id },
+      own.id,
+      1,
+      "confirm",
+      { scheduler: noopJobScheduler },
+    );
+    expect(accepted.status).toBe("confirmed");
+    const pending = await request(
+      user,
+      home,
+      { ...criteria, from: "2090-08-01", to: "2090-08-15" },
+      "CANARY-next",
+    );
+
+    for (const n of [20, 21, 200]) {
+      if (n > 20) await addReceiptHistory(db, pending.id, n === 21 ? 1 : 179);
+      const answer = structured(
+        await client.callTool({ name: "read_request_status", arguments: {} }),
+      );
+      const history = await listRequesterStayRequests(user.id);
+      expect(history).toHaveLength(n);
+      expect(history[0]?.status).toBe("pending");
+      expect(history[1]?.visitStatus).toBe("confirmed");
+      expect(answer.requests).toStrictEqual(
+        history.slice(0, 20).map((row) => ({
+          household: row.displayName,
+          checkIn: row.stay[0],
+          checkout: row.stay[1],
+          requestStatus: row.status,
+          visitStatus: row.visitStatus,
+        })),
+      );
+      expect(answer.truncated).toBe(n > 20);
+      expect(JSON.stringify(answer)).not.toMatch(/CANARY|@|notes/);
+    }
+  });
+
   it.each(ERAS)(
     "logs the %s era, the Origin class and the Auth time on the route",
     async (version, mode) => {

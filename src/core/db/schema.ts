@@ -384,6 +384,10 @@ export const runs = pgTable("runs", {
     withTimezone: true,
     mode: "date",
   }),
+  lastDispatchedAt: timestamp("last_dispatched_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
   queueClaimedAt: timestamp("queue_claimed_at", {
     withTimezone: true,
     mode: "date",
@@ -583,7 +587,15 @@ export const notifications = pgTable(
 );
 
 export type HostEmailPingKind = "pending_decision" | "reconfirm_escalation" | "pending_stay_request";
-export type HostEmailPingStatus = "sending" | "sent" | "failed";
+export type HostEmailPingStatus =
+  | "sending"
+  | "failed"
+  | "sent"
+  | "reserved"
+  | "dispatching"
+  | "retryable"
+  | "unknown"
+  | "exhausted";
 
 export const hostEmailPings = pgTable(
   "host_email_pings",
@@ -603,6 +615,8 @@ export const hostEmailPings = pgTable(
       .$type<HostEmailPingStatus>()
       .notNull()
       .default("sending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextActionAt: timestamp("next_action_at", { withTimezone: true, mode: "date" }),
     messageId: text("message_id"),
     errorName: text("error_name"),
     createdAt: createdAt(),
@@ -648,6 +662,11 @@ export const guestContacts = pgTable("guest_contacts", {
   generation: integer("generation").notNull().default(1),
   consent: boolean("consent").notNull().default(false),
   verifiedAt: timestamp("verified_at", { withTimezone: true, mode: "date" }),
+  verificationAttemptHash: text("verification_attempt_hash"),
+  verifiedReturnExpiresAt: timestamp("verified_return_expires_at", {
+    withTimezone: true,
+    mode: "date",
+  }),
   requestedAt: timestamp("requested_at", {
     withTimezone: true,
     mode: "date",

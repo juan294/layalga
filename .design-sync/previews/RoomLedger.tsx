@@ -1,5 +1,7 @@
 import { RoomLedger } from "layalga";
 
+const feedOwner = { id: "host", homeId: "home", timeZone: "Europe/Madrid" };
+
 // Rooms, household and families are the demo seed's own (scripts/seed-demo.ts):
 // Casa Ayalga, with Cuartu del Horreu / de la Fonte / del Teixu.
 
@@ -135,6 +137,7 @@ const TEIXU = {
 export function HouseInRotation() {
   return (
     <RoomLedger
+      feedOwner={feedOwner}
       data={{
         rooms: [HORREU, FONTE, TEIXU],
         overrides: [],
@@ -153,6 +156,7 @@ export function HouseInRotation() {
 export function WithBlocksControlsAndProposals() {
   return (
     <RoomLedger
+      feedOwner={feedOwner}
       data={{
         rooms: [HORREU, FONTE, TEIXU],
         overrides: [
@@ -186,7 +190,14 @@ export function WithBlocksControlsAndProposals() {
             roomLabels: ["Cuartu del Horreu"],
           },
         ],
-        feeds: [{ id: "feed-phone", label: "Nel's phone", locale: "en" }],
+        feeds: [
+          {
+            id: "feed-phone",
+            label: "Nel's phone",
+            locale: "en",
+            createdAt: "2026-09-10T12:00:00Z",
+          },
+        ],
       }}
       labels={LABELS}
       locale="en"
@@ -199,6 +210,7 @@ export function WithBlocksControlsAndProposals() {
 export function BeforeAnyRoomIsPublished() {
   return (
     <RoomLedger
+      feedOwner={feedOwner}
       data={{
         rooms: [
           {

@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { FakeClock } from "@/core/clock";
 
 import { NoopScheduler } from "./deps";
-import { runAgentTask } from "./run-task";
+import { retryHostCaptureRun, runAgentTask } from "./run-task";
 import { ScriptedModel } from "./scripted-model";
 
 const url =
@@ -98,7 +98,7 @@ describe("agent request safety", () => {
         request_attempt_count: 1,
       });
       await sql`
-        update public.runs set execution_attempt_count = 3
+        update public.runs set execution_attempt_count = 3, last_dispatched_at = now()
         where id = ${failed!.id}
       `;
 
@@ -112,9 +112,10 @@ describe("agent request safety", () => {
           status: string;
           request_attempt_count: number;
           execution_attempt_count: number;
+          last_dispatched_at: Date | null;
         }[]
       >`
-        select status, request_attempt_count, execution_attempt_count
+        select status, request_attempt_count, execution_attempt_count, last_dispatched_at
         from public.runs
         where id = ${failed!.id}
       `;
@@ -122,6 +123,38 @@ describe("agent request safety", () => {
         status: "completed",
         request_attempt_count: 2,
         execution_attempt_count: 1,
+        last_dispatched_at: null,
+      });
+    } finally {
+      await cleanup(fixture);
+    }
+  });
+
+  it("clears the dispatch timestamp on an explicit capture retry", async () => {
+    const fixture = await seedHost();
+    const task = hostTask(fixture, "Invite the retry family.");
+    try {
+      await expect(
+        runAgentTask(task, deps(new ScriptedModel([]))),
+      ).rejects.toThrow("no step left");
+      const [run] = await sql<{ id: string }[]>`
+        update public.runs set last_dispatched_at = now()
+        where home_id = ${fixture.homeId} returning id
+      `;
+      expect(await retryHostCaptureRun(
+        sql,
+        { homeId: fixture.homeId, id: fixture.hostId },
+        run!.id,
+      )).toEqual(task);
+      const [row] = await sql`
+        select status, request_attempt_count, execution_attempt_count, last_dispatched_at
+        from public.runs where id = ${run!.id}
+      `;
+      expect(row).toEqual({
+        status: "queued",
+        request_attempt_count: 2,
+        execution_attempt_count: 0,
+        last_dispatched_at: null,
       });
     } finally {
       await cleanup(fixture);

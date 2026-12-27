@@ -81,7 +81,7 @@ WebMCP follows the same rule. Page tools can read bounded visible state or prepa
 
 ## Connected assistants
 
-The read-only assistant channel ([guest booking channels](../architecture/guest-booking-channels.md#remote-assistant-channel)) is off until hosted activation: `ASSISTANT_ACCESS` defaults to `none`. This section describes the boundary that applies after activation.
+The read-only assistant channel ([guest booking channels](../architecture/guest-booking-channels.md#remote-assistant-channel)) is off unless `ASSISTANT_ACCESS` is `on` (the default is `none`) and a registered client is enabled. The [roadmap](../roadmap.md) records the production state. This section describes the boundary that applies when an assistant is connected.
 
 ### What an assistant vendor receives
 
@@ -109,9 +109,17 @@ It exists from the start of G6 until the pilot ends, and at most 14 days: the co
 
 Every accepted call reads Auth `GET /user` with a 3-second limit (`src/lib/auth/assistant-bearer.ts:49`). A revoked grant, a deleted or banned user, or an unverifiable token is a 401; a timeout or an Auth fault is a 503 with `Retry-After`, and the connection stays. The rate count runs before this call, so a valid token cannot send Auth more than the account and client limits allow.
 
+## Interrupted one-time actions
+
+When a person confirms an email, cancels through an invitation or reminder session, or creates a calendar, the hydrated form generates 32 random bytes for that submission. The open form sends the value only in the initial POST and an explicit **Check result** POST. Closing the page loses this proof. No app cache, browser storage, URL, audit text or agent input contains the raw attempt. Reconnecting issues no write. Without a proof, a previous success cannot be claimed from a new form. A legacy session cancellation without a reviewed invitation must return to review.
+
+The email contact retains a purpose-specific HMAC of the attempt and original signed verification, including its generation, plus the original return expiry. Both fields start empty. A new registration or withdrawal of consent clears them. The digest can outlive the 15-minute recovery window under the existing contact retention policy. The original signed link, consent, generation, fingerprint and live invitation must still match. A shorter current expiry wins. Recovery cannot extend the original return expiry or create another verification email.
+
+A guest cancellation stores a separate HMAC with the existing cancellation audit. It binds the original credential, household, party, invitation, reviewed visit and dates, including a withdrawal with no visit. The audit contains no raw credential, attempt or reviewed dates. For 15 minutes a matching check can acknowledge the cancellation. It grants no session and returns no booking details. The digest follows the existing 365-day audit payload retention.
+
 ## Calendar feed capabilities
 
-An iCalendar URL is a bearer capability. Each feed uses a different 32-byte random token. The database stores a purpose-bound HMAC under `CALENDAR_FEED_SECRET`, not the plaintext token. The host sees the subscription URL when the feed is issued and can revoke that feed independently. Unknown and revoked tokens return the same not-found response.
+An iCalendar URL is a bearer capability. The server derives a 32-byte token using a dedicated issuance HMAC over the household, host and random attempt. A separate HMAC under `CALENDAR_FEED_SECRET` validates the token. Only that validation hash is stored. Legacy calls without proof still get a random token. A check can reproduce the URL only for the same active feed, creator, label, locale and attempt. A revoked feed stays revoked. Neither the displayed reference nor the label can reconstruct a token. The host sees the subscription URL when the feed is issued and can revoke that feed independently. Unknown and revoked tokens return the same not-found response.
 
 The feed publishes at most the 500 most recent eligible all-day events, ordered by stay before deterministic rendering, with generic summaries. It can include the guest count and guest-visible room labels. It excludes guest and host names, email addresses, invitation content, special requests, arrival details, private notes, raw proposal text, and all capability tokens. Reading the feed does not mutate application state.
 
@@ -119,7 +127,9 @@ Local fixtures, HTTP reads and a parser verify iCalendar generation and privacy.
 
 ## Host email pings
 
-When a run pauses for a host decision or a reconfirmation escalates, the web runtime's email outbox (`dispatchHostEmailPings`, `src/core/notifications/email-outbox.ts`) creates one source row per eligible host/event and sends through Amazon SES. Only a host with a claimed email address (`host_identity_claims.normalized_email`) and `host_notification_settings.email_pings` not explicitly `false` receives one; this host outbox does not address guests; guest reminders use the separate verified-consent outbox described above. The email carries the party name, the stay dates or a generic reconfirmation notice, a reason label, and a link back to the host page — never a guest link token, calendar feed URL, or other capability. `host_email_pings` records `to_address`, `subject`, delivery `status`, and (on failure) an `error_name`; it never stores the rendered message body. Outbox source identity is unique on `(kind, source_id, host_id)`, and rows are deleted 90 days after creation by the same daily retention pass described above.
+The web runtime sends notifications for pending decisions, pending stay requests and reconfirmation escalations. It selects one claimed email address per host and checks the address, current host preference and source again just before it authorizes delivery at `src/core/notifications/email-outbox.ts:372-406`. A message can include a family name, stay dates, a reason and a host page link. It excludes guest and calendar credentials. Guest reminders use the separate consent described above.
+
+The host outbox retains one row per kind, source and host. It records the recipient, subject, status, attempt count, next action time, creation and acceptance times, provider message ID and failure category. It excludes the rendered body. Lost acknowledgements and uncertain legacy sends stop automatic delivery. Today shows an alert to the affected host while the item needs attention. Retention runs 90 days from original creation. The sender excludes decisions aged seven days or more and other sources aged 90 days or more so removing the receipt does not restart delivery.
 
 Because the AWS SES account for this project already has production access and `thecreativetoken.com` is a verified domain identity, sending is not limited to a sandbox recipient allowlist; the IAM policy in `infra/iam/web-ses-policy.json` restricts the web runtime's `layalga-web` user to the verified sender address and the two host addresses regardless.
 
@@ -145,4 +155,4 @@ Amazon Bedrock AgentCore Runtime exports OpenTelemetry spans through ADOT for No
 
 Telegram is not an implemented notification or booking channel. It needs an explicit account-to-person binding, consent, replay protection, and a safe way to move from a message to visible confirmation.
 
-The read-only remote MCP server is described under [connected assistants](#connected-assistants). It is off until activation. Direct Google Calendar or iCloud writes and two-way synchronization need a separate authorization and conflict model.
+The read-only remote MCP server is described under [connected assistants](#connected-assistants). No assistant can use it until a registered client is enabled. Direct Google Calendar or iCloud writes and two-way synchronization need a separate authorization and conflict model.

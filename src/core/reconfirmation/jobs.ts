@@ -27,8 +27,21 @@ export interface AgentInvoker {
   run(task: TickTask): Promise<unknown>;
 }
 
+/** Server-side scope of this batch's completed recovery sweep. Null covers all homes. */
+export interface TickPreparation {
+  readonly reconciledHomeId: string | null;
+  readonly linkRun?: (
+    transaction: TransactionSql,
+    task: TickTask,
+    runId: string,
+  ) => Promise<void>;
+}
+
 export interface AgentEnqueuer {
-  enqueue(task: TickTask): Promise<{ runId: string; status: string }>;
+  enqueue(
+    task: TickTask,
+    preparation: TickPreparation,
+  ): Promise<{ runId: string; status: string }>;
 }
 
 export interface ScheduledJobRequest {
@@ -230,10 +243,33 @@ export async function dispatchDueJobs(
         results.push(result(job, action, "done"));
         continue;
       }
-      const queued = await agentEnqueuer.enqueue({
+      // Commit the job link with the run. Another tick can drain the moment
+      // enqueue returns, before this loop gets control back.
+      const task: TickTask = {
         task: "tick",
         homeId: job.home_id,
         jobId: job.id,
+      };
+      let linkedRunId: string | undefined;
+      const linkRun = async (
+        sql: ReturnType<typeof sqlClient> | TransactionSql,
+        tick: TickTask,
+        runId: string,
+      ) => {
+        if (tick.jobId !== job.id || tick.homeId !== job.home_id) {
+          throw new Error("Cannot link a different scheduled job");
+        }
+        const [linked] = await sql`
+          update public.scheduled_jobs set run_id = ${runId}
+          where id = ${job.id} and status = 'running' and claim_token = ${job.claim_token}
+          returning id
+        `;
+        if (!linked) throw new Error(`Lost scheduled job lease: ${job.id}`);
+        linkedRunId = runId;
+      };
+      const queued = await agentEnqueuer.enqueue(task, {
+        reconciledHomeId: homeId ?? null,
+        linkRun,
       });
       if (queued.status === "completed") {
         if (!(await deliveryIsComplete(database, job))) {
@@ -248,15 +284,10 @@ export async function dispatchDueJobs(
       if (queued.status !== "queued") {
         throw new Error(`Scheduled agent run was not queued: ${queued.runId}`);
       }
-      const sql = sqlClient(database);
-      const [linked] = await sql<{ id: string }[]>`
-        update public.scheduled_jobs
-        set run_id = ${queued.runId}
-        where id = ${job.id} and status = 'running'
-          and claim_token = ${job.claim_token}
-        returning id
-      `;
-      if (!linked) throw new Error(`Lost scheduled job lease: ${job.id}`);
+      // Injected enqueuers may persist their own runs without our transaction.
+      if (!linkedRunId) await linkRun(sqlClient(database), task, queued.runId);
+      else if (linkedRunId !== queued.runId)
+        throw new Error("Scheduled run changed during enqueue");
       results.push({
         ...result(job, action, "queued"),
         runId: queued.runId,
@@ -308,14 +339,24 @@ export async function completeDispatchedJob(
   await completeClaimedJob(database, job);
 }
 
+export interface DispatchedJobClaim {
+  token: string;
+  executionAttempt: number;
+  availableAt: string | null;
+}
+
 export async function failDispatchedJob(
   database: DatabaseClient,
   now: Date,
   jobId: string,
   runId: string,
+  claim: DispatchedJobClaim,
 ): Promise<void> {
   const job = await loadDispatchedJob(database, jobId, runId);
-  if (job) await recordJobFailure(database, now, job);
+  // A second attempt can itself fail before the first worker returns.
+  if (job && job.claim_token === claim.token) {
+    await recordJobFailure(database, now, job, claim);
+  }
 }
 
 async function loadDispatchedJob(
@@ -574,10 +615,13 @@ async function recordJobFailure(
   database: DatabaseClient,
   now: Date,
   job: JobRow,
+  claim?: DispatchedJobClaim,
 ): Promise<void> {
   const sql = sqlClient(database);
   const quarantined = job.attempt_count >= MAX_JOB_ATTEMPTS;
   const delay = JOB_RETRY_DELAYS_MS[job.attempt_count - 1] ?? 0;
+  // A restart resets the execution count and updates queue_available_at.
+  // Lock the matching failed attempt until the job release commits.
   const failed = await sql<{ id: string }[]>`
     update public.scheduled_jobs
     set status = ${quarantined ? "quarantined" : "scheduled"},
@@ -587,6 +631,13 @@ async function recordJobFailure(
       last_error = 'Scheduled job execution failed'
     where id = ${job.id} and status = 'running'
       and claim_token = ${job.claim_token}
+      and (run_id is null or exists (
+        select 1 from public.runs
+        where id = scheduled_jobs.run_id and status = 'failed'
+          and execution_attempt_count = ${claim?.executionAttempt ?? null}
+          and queue_available_at is not distinct from ${claim?.availableAt ?? null}::timestamptz
+        for share
+      ))
     returning id
   `;
   if (quarantined && failed.length > 0) {
@@ -636,7 +687,7 @@ async function claimDueJob(
       for update skip locked
     )
     update public.scheduled_jobs as job
-    set status = 'running', claimed_at = ${now.toISOString()},
+    set status = 'running', claimed_at = ${now.toISOString()}, run_id = null,
       claim_token = ${token}, attempt_count = job.attempt_count + 1,
       last_error = null
     from due
@@ -677,7 +728,7 @@ async function claimJob(
       for update skip locked
     )
     update public.scheduled_jobs as job
-    set status = 'running', claimed_at = ${now.toISOString()},
+    set status = 'running', claimed_at = ${now.toISOString()}, run_id = null,
       claim_token = ${token}, attempt_count = job.attempt_count + 1,
       last_error = null
     from due

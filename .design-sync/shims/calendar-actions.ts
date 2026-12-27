@@ -4,11 +4,16 @@
 // cannot be bundled. The state type is re-imported from the real file (drift is
 // a typecheck error, not a silent lie); the bodies are inert and always report
 // the idle state, which is what a static card should show.
-import type { CalendarFeedActionState } from "../../src/app/[locale]/(host)/calendar-actions";
+import type {
+  CalendarFeedActionState,
+  CalendarOwner,
+  RevokeFeedState,
+} from "../../src/app/[locale]/(host)/calendar-actions";
 
-export type { CalendarFeedActionState };
+export type { CalendarFeedActionState, CalendarOwner, RevokeFeedState };
 
 export async function issueCalendarFeedAction(
+  _owner: CalendarOwner,
   _previous: CalendarFeedActionState,
   _formData: FormData,
 ): Promise<CalendarFeedActionState> {
@@ -16,5 +21,9 @@ export async function issueCalendarFeedAction(
 }
 
 export async function revokeCalendarFeedAction(
+  _owner: CalendarOwner,
+  _previous: RevokeFeedState,
   _formData: FormData,
-): Promise<void> {}
+): Promise<RevokeFeedState> {
+  return "idle";
+}

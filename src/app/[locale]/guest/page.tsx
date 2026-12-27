@@ -35,11 +35,9 @@ export default async function GuestSessionPage({
   const session = await getCurrentGuestInvitation();
   if (!session) redirect(`/${locale}/sign-in`);
 
+  const { invitationId } = session;
   const t = await getTranslations({ locale, namespace: "Guest" });
-  const invitation = await loadGuestInvitation(
-    { invitationId: session.invitationId },
-    locale,
-  );
+  const invitation = await loadGuestInvitation({ invitationId }, locale);
   if (!invitation) redirect(`/${locale}/sign-in`);
 
   const cancellationState = (await searchParams).cancel;
@@ -58,17 +56,23 @@ export default async function GuestSessionPage({
 
   return (
     <GuestShell
+      key={invitationId}
       locale={locale}
       managePanel={
         <>
           <GuestEmailPreferences
             locale={locale}
-            context={{ kind: "session" }}
+            context={{ kind: "session", invitationId }}
             feedback={(await searchParams).email}
           />
           <CancellationReview
             locale={locale}
             action={cancelGuestSession}
+            guestTarget={{
+              homeId: invitation.homeId,
+              invitationId: invitation.id,
+              partyId: invitation.partyId,
+            }}
             visit={
               invitation.visit?.status === "cancelled" ? null : invitation.visit
             }
@@ -86,15 +90,18 @@ export default async function GuestSessionPage({
         status === "invited" ? (
           <GuestInviteForm
             defaults={defaults}
-            findAction={findGuestOptionsSession}
+            findAction={findGuestOptionsSession.bind(null, invitationId)}
             locale={locale}
-            submitAction={submitGuestVisitSession}
+            submitAction={submitGuestVisitSession.bind(null, invitationId)}
           />
         ) : invitation.visit ? (
           <GuestVisitRecord
             locale={locale}
-            reconfirmAction={reconfirmGuestSession}
-            requestChangeAction={requestGuestChangeSession}
+            reconfirmAction={reconfirmGuestSession.bind(null, invitationId)}
+            requestChangeAction={requestGuestChangeSession.bind(
+              null,
+              invitationId,
+            )}
             visit={invitation.visit}
           />
         ) : null

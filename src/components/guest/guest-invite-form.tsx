@@ -1,7 +1,18 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import {
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useTranslations } from "next-intl";
+import { unstable_rethrow } from "next/navigation";
+import {
+  ActionRecovery,
+  useRecoverableAction,
+} from "@/components/recoverable-action";
 
 import {
   MAX_GUEST_NOTES_LENGTH,
@@ -53,33 +64,34 @@ export function GuestInviteForm({
   defaults,
 }: GuestInviteFormProps) {
   const t = useTranslations("Guest");
-  const [optionState, findFormAction, finding] = useActionState(
+  const [nativeResult, findFormAction, nativePending] = useActionState(
     findAction,
     initialOptionState,
   );
-  const [submitState, submitFormAction, submitting] = useActionState(
-    submitAction,
-    initialSubmitState,
+  const [result, setResult] = useState<GuestOptionState>();
+  const [searchPending, startSearch] = useTransition();
+  const optionState = result ?? nativeResult;
+  const finding = nativePending || searchPending;
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  const submit = useRecoverableAction(submitAction, initialSubmitState);
+  const [criteria, setCriteria] = useState<GuestSearchCriteria>(
+    nativeResult.criteria ?? {
+      from: defaults.from,
+      to: defaults.to,
+      nights: defaults.nights,
+      adults: defaults.adults,
+      children: defaults.children,
+      pets: defaults.pets,
+    },
   );
-  const [criteria, setCriteria] = useState<GuestSearchCriteria>({
-    from: defaults.from,
-    to: defaults.to,
-    nights: defaults.nights,
-    adults: defaults.adults,
-    children: defaults.children,
-    pets: defaults.pets,
-  });
-  const searchDirty =
-    optionState.status === "success" &&
-    Boolean(
-      optionState.criteria &&
-      guestSearchIsStale(optionState.criteria, criteria),
-    );
+  const searchDirty = Boolean(
+    optionState.criteria && guestSearchIsStale(optionState.criteria, criteria),
+  );
   const optionsVisible =
     optionState.status === "success" && !searchDirty && !finding;
   const optionsHeadingRef = useRef<HTMLHeadingElement>(null);
   const searchFormRef = useRef<HTMLFormElement>(null);
-  const optionsWereVisible = useRef(optionsVisible);
+  const optionsWereVisible = useRef(false);
   const changeText =
     (field: "from" | "to") => (event: React.ChangeEvent<HTMLInputElement>) =>
       setCriteria((current) => ({ ...current, [field]: event.target.value }));
@@ -102,13 +114,53 @@ export function GuestInviteForm({
     optionsWereVisible.current = optionsVisible;
   }, [optionsVisible]);
 
+  const accessLost =
+    optionState.error === "not_found" || submit.state.error === "not_found";
+  useEffect(() => {
+    if (accessLost || (!finding && optionState.status === "error"))
+      errorRef.current?.focus();
+  }, [accessLost, finding, optionState]);
+
+  if (accessLost) {
+    return (
+      <p className={styles.notice} ref={errorRef} tabIndex={-1} role="alert">
+        {t("invalidLinkBody")}
+      </p>
+    );
+  }
+
   return (
     <div className={styles.formStack}>
-      <GuestWebMcpRegistration
-        options={optionsVisible ? optionState.options : []}
-      />
+      {!submit.pending && (
+        <GuestWebMcpRegistration
+          options={
+            optionsVisible ? optionState.options : initialOptionState.options
+          }
+        />
+      )}
       <form
         action={findFormAction}
+        aria-busy={finding}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (finding || submit.pending) return;
+          // After a native POST, React stores the old result in hidden action fields.
+          const data = new FormData(event.currentTarget);
+          for (const key of [...data.keys()]) {
+            if (key.startsWith("$ACTION_")) data.delete(key);
+          }
+          startSearch(async () => {
+            try {
+              const next = await findAction(initialOptionState, data);
+              setResult(
+                next.error === "invalid" ? { ...next, criteria } : next,
+              );
+            } catch (error) {
+              unstable_rethrow(error);
+              setResult({ status: "error", options: [], error: "unavailable" });
+            }
+          });
+        }}
         className={styles.ruledForm}
         data-hydrated="false"
         data-webmcp-guest-search
@@ -125,6 +177,7 @@ export function GuestInviteForm({
           <Field label={t("windowFrom")} name="from">
             <input
               value={criteria.from}
+              readOnly={submit.pending}
               name="from"
               onChange={changeText("from")}
               required
@@ -134,6 +187,7 @@ export function GuestInviteForm({
           <Field label={t("windowTo")} name="to">
             <input
               value={criteria.to}
+              readOnly={submit.pending}
               name="to"
               onChange={changeText("to")}
               required
@@ -143,6 +197,7 @@ export function GuestInviteForm({
           <Field label={t("nights")} name="nights">
             <input
               value={criteria.nights}
+              readOnly={submit.pending}
               max={30}
               min={1}
               name="nights"
@@ -159,6 +214,7 @@ export function GuestInviteForm({
               required
               type="number"
               value={criteria.adults}
+              readOnly={submit.pending}
             />
           </Field>
           <Field label={t("children")} name="search-children">
@@ -169,6 +225,7 @@ export function GuestInviteForm({
               required
               type="number"
               value={criteria.children}
+              readOnly={submit.pending}
             />
           </Field>
           <Field label={t("pets")} name="search-pets">
@@ -179,65 +236,93 @@ export function GuestInviteForm({
               required
               type="number"
               value={criteria.pets}
+              readOnly={submit.pending}
             />
           </Field>
         </div>
         <button
           className={styles.primaryButton}
           data-testid="find-options"
-          disabled={finding}
+          disabled={finding || submit.pending}
           type="submit"
         >
           {finding ? t("findingOptions") : t("findOptions")}
         </button>
+        <ActionRecovery target="search" pending={finding} uncertain={false} />
       </form>
 
-      {optionState.status === "error" ? (
-        <p className={styles.notice} role="alert">
+      {!finding && !searchDirty && optionState.status === "error" ? (
+        <p className={styles.notice} ref={errorRef} tabIndex={-1} role="alert">
           {t(
             optionState.error === "none"
               ? "noOptions"
-              : optionState.error === "not_found"
-                ? "invalidLinkBody"
+              : optionState.error === "unavailable"
+                ? "optionsUnavailable"
                 : "optionsError",
           )}
         </p>
       ) : null}
 
-      {searchDirty ? (
+      {!finding && searchDirty ? (
         <p className={styles.notice} role="status">
           {t("optionsStale")}
         </p>
       ) : null}
 
-      {optionsVisible && optionState.status === "success" ? (
-        <GuestRoomReview
-          defaults={defaults}
-          headingRef={optionsHeadingRef}
-          key={guestRoomReviewKey(optionState.criteria!, optionState.options)}
-          locale={locale}
-          options={optionState.options}
-          search={optionState.criteria!}
-          submitAction={submitFormAction}
-          submitState={submitState}
-          submitting={submitting}
-          token={token}
-        />
-      ) : null}
+      <GuestStayDraft
+        defaults={defaults}
+        headingRef={optionsHeadingRef}
+        locale={locale}
+        options={optionState.options}
+        search={optionsVisible ? optionState.criteria : undefined}
+        submit={submit}
+        token={token}
+      />
+      <ActionRecovery
+        target="invitation"
+        pending={submit.pending}
+        uncertain={submit.uncertain || submit.state.error === "failed"}
+      />
     </div>
   );
 }
 
-interface GuestRoomReviewProps {
+interface GuestStayDraftProps {
   token?: string;
   locale: "en" | "es";
   defaults: GuestInviteFormProps["defaults"];
   options: NonNullable<GuestOptionState["options"]>;
-  search: GuestSearchCriteria;
-  submitState: GuestSubmitState;
-  submitAction: (payload: FormData) => void;
-  submitting: boolean;
+  search?: GuestSearchCriteria;
+  submit: ReturnType<typeof useRecoverableAction<GuestSubmitState>>;
   headingRef: React.RefObject<HTMLHeadingElement | null>;
+}
+
+// Keep only the text across searches. Each result gets its own room choice and consent.
+function GuestStayDraft(props: GuestStayDraftProps) {
+  const [draft, setDraft] = useState({
+    arrivalTime: "",
+    notes: props.defaults.notes,
+    requests: "",
+  });
+  if (!props.search) return null;
+  return (
+    <GuestRoomReview
+      {...props}
+      key={guestRoomReviewKey(props.search, props.options)}
+      search={props.search}
+      draft={draft}
+      onEdit={(event) => {
+        const { name, value } = event.currentTarget;
+        setDraft((current) => ({ ...current, [name]: value }));
+      }}
+    />
+  );
+}
+
+interface GuestRoomReviewProps extends GuestStayDraftProps {
+  search: GuestSearchCriteria;
+  draft: { arrivalTime: string; notes: string; requests: string };
+  onEdit: React.ChangeEventHandler<HTMLInputElement | HTMLTextAreaElement>;
 }
 
 function GuestRoomReview({
@@ -246,9 +331,9 @@ function GuestRoomReview({
   defaults,
   options,
   search,
-  submitState,
-  submitAction,
-  submitting,
+  submit,
+  draft,
+  onEdit,
   headingRef,
 }: GuestRoomReviewProps) {
   const t = useTranslations("Guest");
@@ -303,7 +388,8 @@ function GuestRoomReview({
 
   return (
     <form
-      action={submitAction}
+      {...submit.formProps}
+      aria-busy={submit.pending}
       className={styles.ruledForm}
       data-webmcp-guest-options
       data-testid="guest-submit-form"
@@ -320,7 +406,7 @@ function GuestRoomReview({
           {t("chooseRoomsTitle")}
         </h2>
       </div>
-      <fieldset className={styles.optionList}>
+      <fieldset className={styles.optionList} disabled={submit.pending}>
         <legend>{t("chooseStay")}</legend>
         {options.map((option) => {
           const value = option.stay.join("|");
@@ -359,7 +445,7 @@ function GuestRoomReview({
       ) : null}
 
       {selectedOption ? (
-        <fieldset className={styles.roomList}>
+        <fieldset className={styles.roomList} disabled={submit.pending}>
           <legend>{t("chooseExactRooms")}</legend>
           {selectedOption.rooms.map((room) => {
             const recommended = selectedOption.recommendedRoomIds.includes(
@@ -417,6 +503,7 @@ function GuestRoomReview({
         <label className={styles.consent}>
           <input
             checked={overflowConsentGiven(consentKey, selectionKey)}
+            disabled={submit.pending}
             name="overflowConsent"
             onChange={(event) =>
               setConsentKey(event.target.checked ? selectionKey : null)
@@ -434,12 +521,20 @@ function GuestRoomReview({
       </div>
       <div className={styles.fieldGrid}>
         <Field label={t("arrivalTime")} name="arrivalTime">
-          <input name="arrivalTime" type="time" />
+          <input
+            name="arrivalTime"
+            type="time"
+            value={draft.arrivalTime}
+            readOnly={submit.pending}
+            onChange={onEdit}
+          />
         </Field>
       </div>
       <Field label={t("notes")} name="notes">
         <textarea
-          defaultValue={defaults.notes}
+          value={draft.notes}
+          readOnly={submit.pending}
+          onChange={onEdit}
           name="notes"
           rows={3}
           maxLength={MAX_GUEST_NOTES_LENGTH}
@@ -460,30 +555,29 @@ function GuestRoomReview({
       <Field label={t("requests")} name="requests">
         <textarea
           name="requests"
+          value={draft.requests}
+          readOnly={submit.pending}
+          onChange={onEdit}
           rows={3}
           maxLength={MAX_SPECIAL_REQUEST_LENGTH}
           aria-describedby="guest-requests-help"
         />
       </Field>
       <small id="guest-requests-help">{t("requestsHelp")}</small>
-      {submitState.status === "error" ? (
+      {!submit.pending &&
+      !submit.uncertain &&
+      submit.state.error === "invalid" ? (
         <p className={styles.notice} role="alert">
-          {t(
-            submitState.error === "not_found"
-              ? "invalidLinkBody"
-              : submitState.error === "invalid"
-                ? "submitInvalid"
-                : "submitFailed",
-          )}
+          {t("submitInvalid")}
         </p>
       ) : null}
       <button
         className={styles.primaryButton}
         data-testid="guest-submit"
-        disabled={submitting || !selectionCanSubmit}
+        disabled={submit.pending || !selectionCanSubmit}
         type="submit"
       >
-        {submitting ? t("submitting") : t("submitStay")}
+        {submit.pending ? t("submitting") : t("submitStay")}
       </button>
     </form>
   );

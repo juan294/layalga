@@ -94,13 +94,35 @@ for (const scenario of [
       if (scenario === "needs_new_selection") {
         await household.db`update public.rooms set overflow_arrangement='Rollaway bed' where home_id=${household.homeId} and guest_label='Garage Room'`;
       }
+      const readBooking = () => household.db`
+        select r.id, r.status, r.visit_id, v.status as visit_status,
+          (select count(*)::int from public.visits where home_id=${household.homeId}) as visits
+        from public.stay_requests r left join public.visits v
+          on v.id=r.visit_id and v.home_id=r.home_id
+        where r.home_id=${household.homeId}
+      `;
+      let committedVisitId: string | undefined;
       if (scenario === "confirmed") {
-        // Let the real server commit, then drop just its response to this tab.
         await dashboard.route("**/en", async (route) => {
           if (!route.request().headers()["next-action"])
             return route.fallback();
-          await route.fetch();
-          await route.abort("connectionreset");
+          try {
+            const response = await route.fetch({ maxRedirects: 0 });
+            expect(response.status()).toBe(200);
+            const saved = await readBooking();
+            expect(saved).toEqual([
+              {
+                id,
+                status: "confirmed",
+                visit_id: expect.any(String),
+                visit_status: "confirmed",
+                visits: 1,
+              },
+            ]);
+            committedVisitId = saved[0]!.visit_id;
+          } finally {
+            await route.abort("connectionreset");
+          }
         });
         await card
           .getByRole("button", { name: en.HostStayRequests.confirm })
@@ -121,13 +143,22 @@ for (const scenario of [
       await expect(card.getByRole("status")).toContainText(
         en.HostStayRequests[scenario],
       );
-      const [record] =
-        await household.db`select status,visit_id from public.stay_requests where home_id=${household.homeId} and id=${id}`;
-      expect(record!.status).toBe(scenario);
       await guest.reload();
+      const saved = await readBooking();
+      expect(saved).toHaveLength(1);
+      const record = saved[0]!;
+      expect(record).toMatchObject({ id, status: scenario });
 
       if (scenario === "confirmed") {
-        expect(record!.visit_id).toBeTruthy();
+        expect(committedVisitId).toBeTruthy();
+        expect(record).toMatchObject({
+          visit_id: committedVisitId,
+          visit_status: "confirmed",
+          visits: 1,
+        });
+        await expect(
+          guest.getByRole("link", { name: es.StayRequests.viewVisit }),
+        ).toHaveAttribute("href", `/es/visits#visit-${committedVisitId}`);
         const [winner] =
           await household.db`select display_name from public.hosts where id=${household.hostIds[0]!}`;
         await expect(card.getByRole("status")).toContainText(
@@ -182,7 +213,7 @@ for (const scenario of [
         await expect(guest.getByTestId("request-change")).toHaveCount(0);
         await expect(guest.getByTestId("confirm-cancellation")).toHaveCount(0);
       } else {
-        expect(record!.visit_id).toBeNull();
+        expect(record.visit_id).toBeNull();
         await expect(guest.getByRole("status")).toContainText(
           es.StayRequests.status[scenario],
         );

@@ -1,4 +1,16 @@
-import { withdrawInvitation, type CancellationInput } from "./cancellation";
+import { guestSearchCriteria } from "./guest-action-input";
+import { readAttempt } from "@/core/action-attempt";
+import { resolveGuestReturnCapability } from "@/core/notifications/guest-contact";
+import {
+  checkGuestCancellation,
+  withdrawInvitation,
+  type GuestCancellationInput,
+} from "./cancellation";
+import {
+  cancellationReviewInput,
+  guestCancellationTarget,
+} from "./cancellation-input";
+import { CancellationChangedError } from "./cancellation-error";
 import { requestsCancellationReview } from "./cancellation-intent";
 import { getAgentClient } from "@/agent/client";
 import { configuredScheduler } from "@/agent/scheduler";
@@ -17,6 +29,7 @@ export type { GuestSearchCriteria } from "./stay-options";
 import { toGuestRoomChoice, type GuestRoomChoice } from "./guest-room-contract";
 
 import {
+  resolveGuestInvitationAuthority,
   type GuestInvitationAuthority,
   type GuestInvitationData,
 } from "./guest-invitation";
@@ -34,7 +47,7 @@ export interface GuestOptionState {
   status: "idle" | "success" | "error";
   options: GuestOption[];
   criteria?: GuestSearchCriteria;
-  error?: "invalid" | "not_found" | "none";
+  error?: "invalid" | "not_found" | "none" | "unavailable";
 }
 
 export interface GuestSubmitState {
@@ -107,20 +120,10 @@ export async function findGuestOptionsForAuthority(
     if (options.length >= MAX_VISIT_OPTIONS) break;
   }
 
+  const criteria = guestSearchCriteria(input);
   return options.length > 0
-    ? {
-        status: "success",
-        options,
-        criteria: {
-          from: input.from,
-          to: input.to,
-          nights: input.nights,
-          adults: input.adults,
-          children: input.children,
-          pets: input.pets,
-        },
-      }
-    : { status: "error", options: [], error: "none" };
+    ? { status: "success", options, criteria }
+    : { status: "error", options, criteria, error: "none" };
 }
 
 export async function submitGuestVisitForAuthority(
@@ -209,17 +212,59 @@ function rangesOverlap(
 }
 
 export async function cancelGuestInvitationCore(
-  invitation: GuestInvitationData,
-  review: Pick<CancellationInput, "expectedVisitId" | "expectedStay">,
-): Promise<void> {
-  await withdrawInvitation(
-    getDatabaseConnection().db,
-    {
-      homeId: invitation.homeId,
-      invitationId: invitation.id,
-      actor: { kind: "guest", partyId: invitation.partyId },
+  formData: FormData,
+  access: GuestCancellationInput["access"],
+) {
+  const operation = readAttempt(formData);
+  const target = guestCancellationTarget(formData);
+  const legacyToken =
+    target === undefined && access.kind === "token" && !operation?.attempt;
+  if (!operation || (!target && !legacyToken))
+    return formData.has("checkResult") ? "unconfirmed" : "changed";
+  const review = cancellationReviewInput(formData);
+  const { db } = getDatabaseConnection();
+  if (operation.mode === "check") {
+    if (!target) return "unconfirmed";
+    const confirmed = await checkGuestCancellation(db, {
       ...review,
-    },
-    configuredScheduler(),
-  );
+      homeId: target.homeId,
+      invitationId: target.invitationId,
+      actor: { kind: "guest", partyId: target.partyId },
+      access,
+      attempt: operation.attempt,
+    });
+    return confirmed ? "confirmed" : "unconfirmed";
+  }
+  if (!access.value) return "denied";
+  // Resolve authority first, so posted selectors cannot choose which home to lock.
+  const live =
+    access.kind === "token"
+      ? await resolveGuestInvitationAuthority({ token: access.value })
+      : await resolveGuestReturnCapability(db, access.value);
+  if (!live) return "denied";
+  const invitationId = "invitationId" in live ? live.invitationId : live.id;
+  if (
+    target &&
+    (target.invitationId !== invitationId ||
+      target.homeId !== live.homeId ||
+      target.partyId !== live.partyId)
+  )
+    return "changed";
+  try {
+    return await withdrawInvitation(
+      db,
+      {
+        homeId: live.homeId,
+        invitationId,
+        actor: { kind: "guest", partyId: live.partyId },
+        ...review,
+        access,
+        attempt: operation.attempt,
+      },
+      configuredScheduler(),
+    );
+  } catch (error) {
+    if (error instanceof CancellationChangedError) return "changed";
+    throw error;
+  }
 }

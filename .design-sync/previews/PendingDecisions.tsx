@@ -1,19 +1,7 @@
-import { PendingDecisions } from "layalga";
+import { PendingDecisions, previewMessages } from "layalga";
 
 // Labels are the host page's own Host.decisions.* copy.
-const LABELS = {
-  empty: "No decisions need your review.",
-  reason: "Reason for review",
-  requested: "Requested stay",
-  note: "Note",
-  notePlaceholder: "Add an optional note for the guest.",
-  approve: "Approve",
-  decline: "Decline",
-  retryApproved: "Retry approval",
-  retryDeclined: "Retry decline",
-  retryHelp:
-    "Your decision was saved, but the booking run did not finish. Retry the recorded decision.",
-};
+const LABELS = previewMessages.Host.decisions;
 
 export function AwaitingHostApproval() {
   return (
@@ -26,8 +14,11 @@ export function AwaitingHostApproval() {
           partySummary: "2 adults · 1 children · 0 pets",
           reason: "Children need host approval",
           note: null,
-          applicationFailed: false,
-          requestedAt: "18 Sept 2026, 19:40",
+          recovery: { status: "pending" },
+          requestedStay: "20–24 Sept 2026",
+          requestDetail: null,
+          overlapSummary: null,
+          createdAt: "18 Sept 2026, 19:40",
         },
         {
           id: "decision-oteros",
@@ -36,8 +27,11 @@ export function AwaitingHostApproval() {
           partySummary: "2 adults · 0 children · 1 pets",
           reason: "Pets need host approval",
           note: "They asked about the courtyard gate.",
-          applicationFailed: false,
-          requestedAt: "19 Sept 2026, 09:15",
+          recovery: { status: "pending" },
+          requestedStay: "23–25 Sept 2026",
+          requestDetail: "They asked about the courtyard gate.",
+          overlapSummary: null,
+          createdAt: "19 Sept 2026, 09:15",
         },
       ]}
       labels={LABELS}
@@ -59,8 +53,11 @@ export function RetryAfterFailedRun() {
           partySummary: "4 adults · 2 children · 0 pets",
           reason: "The party needs more beds than are available",
           note: "Approved the extra bed in Cuartu del Horreu.",
-          applicationFailed: true,
-          requestedAt: "20 Sept 2026, 08:02",
+          recovery: { status: "retry", runId: "run-prieto" },
+          requestedStay: "27–30 Sept 2026",
+          requestDetail: null,
+          overlapSummary: null,
+          createdAt: "20 Sept 2026, 08:02",
         },
       ]}
       labels={LABELS}

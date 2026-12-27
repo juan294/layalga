@@ -90,9 +90,17 @@ Cancellation releases occupancy and retires related pending decisions, agent run
 
 Confirmation schedules reconfirmation for 09:00 household time three days before arrival, or immediately when already inside that window. A chase opens a reconfirmation request; an unanswered request can escalate after 24 hours. A guest answer cancels the current escalation. Cancellation and rescheduling suppress obsolete work from the old state or cycle.
 
-Host email pings cover pending stay requests, booking decisions and reconfirmation escalations when configured and enabled for the host. Real guests can independently consent to verified email reminders and opt out. Guest contacts and their delivery records are web-only data, outside the agent database role and model prompt.
+You can turn email pings on or off for your account in **Settings**. Switching them off stops new authorizations. A message already authorized can still arrive. Other hosts have their own settings.
 
-Read delivery state separately from guest response. A failure to send is not evidence of silence. SES acceptance is not proof of inbox delivery; an uncertain provider outcome is retained without blindly retrying and risking a duplicate. See [guest email readiness](../release/guest-email-readiness.md) before any production activation.
+If **Today** warns that you may have missed an email, review **Guest stay requests**, **Pending decisions** and **Current visits** on that page. You can decide a request or follow up with a guest without waiting for email. The warning covers only your alerts. It clears on the next visit to **Today** once the relevant items are resolved or the email provider confirms acceptance.
+
+If a send fails before dispatch or the provider explicitly rejects it, the system can try again after five minutes, then after a further ten minutes. It stops after three attempts. When the provider may already have accepted a message, the system stops automatic retries to avoid duplicates. Provider acceptance does not guarantee inbox delivery. Check the visit record for the guest’s response.
+
+Guests can separately consent to verified email reminders and opt out. Only the web service can access their contact and delivery records. See [guest email readiness](../release/guest-email-readiness.md) before any production activation.
+
+### Upgrading host email delivery
+
+Operators must apply the database expansion first. Retire all previous web dispatchers and let in-flight sends finish before relying on one sender per attempt. Old dispatchers can reclaim legacy `sending` and `failed` rows. The new sender leaves those rows untouched because the provider may already have accepted the email. Older versions cannot process the new retry states. If recovery is needed, roll forward with a compatible sender.
 
 ## 8. Remembered room preferences
 
@@ -104,8 +112,12 @@ Memory does not change party counts, dates, explicit requests, consent or househ
 
 Create a labeled feed, copy its bearer URL once, and subscribe in a calendar application. Keep the URL private and revoke it if exposed. Events use generic stay/private-use summaries, counts and guest-facing room labels; they omit names and notes. Stable identifiers and cancellation tombstones support removal of cancelled events.
 
+If the connection drops during setup, keep the page open and choose **Check result** after you reconnect. This looks for the same private link. Copy it now. If you have closed the page, open **Rooms** and identify the calendar by its creation time and reference. Two calendars can share a label. Revoke the matching calendar before creating a replacement. If the revocation reply is missing, reopen **Rooms** to check which calendars are still active.
+
 Feeds are read-only. Refresh timing belongs to the subscribing application. Calendar edits do not write back into L’Ayalga.
 
 ## 10. Recovery
+
+Keep the original page open if a save takes longer than usual. After ten seconds you can check the saved entry in a new tab. Your edits stay on the original page while it is open. Check the submitted month for room changes. For an interrupted **Forget this family**, reload the records first. Some records may already be gone. A family marked unavailable needs another read before you can tell what remains.
 
 For technical failures, use the displayed retry and operator guidance in the [runtime runbook](../release/runtime-database-and-identity.md). Do not assume that a failed run booked a stay, or that an email reached its recipient.

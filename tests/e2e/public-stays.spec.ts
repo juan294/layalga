@@ -3,6 +3,7 @@ import { expect } from "@playwright/test";
 import en from "../../messages/en.json" with { type: "json" };
 import es from "../../messages/es.json" with { type: "json" };
 import { evidencePath } from "./helpers/evidence";
+import { pageStatus } from "./helpers/page-status";
 import { test } from "./helpers/household";
 
 test.use({ householdOptions: { parties: [] } });
@@ -34,7 +35,7 @@ test("a signed-in guest can use the discovery form when WebMCP registration fail
   await page
     .getByRole("button", { name: en.PublicStays.search, exact: true })
     .click();
-  await expect(page.getByRole("status")).toHaveText(en.PublicStays.noMatch);
+  await expect(pageStatus(page)).toHaveText(en.PublicStays.noMatch);
   await expect(page.getByLabel(en.PublicStays.householdName)).toBeEditable();
 });
 
@@ -161,7 +162,7 @@ for (const [locale, messages] of [
         await page
           .getByRole("button", { name: stays.search, exact: true })
           .click();
-        await expect(page.getByRole("status")).toHaveText(stays.noMatch);
+        await expect(pageStatus(page)).toHaveText(stays.noMatch);
       } finally {
         await hostContext.close();
       }

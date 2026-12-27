@@ -8,10 +8,11 @@ import es from "../../../messages/es.json";
 
 const mocks = vi.hoisted(() => ({
   state: { status: "idle" } as GuestChangeState,
+  pending: false,
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
-  useActionState: () => [mocks.state, vi.fn(), false],
+  useActionState: () => [mocks.state, vi.fn(), mocks.pending],
 }));
 
 import { GuestChangeForm } from "./guest-change-form";
@@ -31,6 +32,15 @@ function render(locale: "en" | "es" = "en") {
 describe("guest change request form", () => {
   beforeEach(() => {
     mocks.state = { status: "idle" };
+    mocks.pending = false;
+  });
+
+  it("disables another change while the initial action is pending", () => {
+    mocks.pending = true;
+    const html = render();
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).toContain('readOnly=""');
+    expect(html).toContain(en.Guest.requestingChange);
   });
 
   it("shows the character limit and no error before submission", () => {

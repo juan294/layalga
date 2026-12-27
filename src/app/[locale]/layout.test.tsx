@@ -56,6 +56,12 @@ beforeEach(() => {
   mocks.user = guest;
 });
 
+it("keeps a polite connection notice available before the first event", async () => {
+  expect(await render()).toContain(
+    'data-testid="connection-notice" aria-live="polite"',
+  );
+});
+
 it.each([
   ["on", true],
   ["none", false],

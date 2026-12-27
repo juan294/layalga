@@ -54,7 +54,7 @@ describe("AgentCoreClient durable queue", () => {
       depsForTask: async () => ({}) as RunAgentDeps,
     });
     await client.enqueue(payload);
-    expect(persist.mock.calls[0]).toEqual([payload, {}]);
+    expect(persist.mock.calls[0]).toEqual([payload, {}, undefined]);
     expect(invoke).toHaveBeenCalledWith({
       operation: "execute_run",
       runId,
@@ -223,12 +223,15 @@ describe("AgentCoreClient durable queue", () => {
       persist,
     });
 
-    await client.enqueue(task, { opportunistic: false });
+    const preparation = { reconciledHomeId: null };
+    await client.enqueue(task, { opportunistic: false, preparation });
+    expect(persist).toHaveBeenCalledWith(task, {}, preparation);
     expect(invoke).not.toHaveBeenCalled();
 
     await client.executeQueued(runId, task);
     expect(persist).toHaveBeenCalledOnce();
     expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith({ operation: "execute_run", runId, task });
   });
 
   it("rejects an invocation that acknowledges a different run", async () => {

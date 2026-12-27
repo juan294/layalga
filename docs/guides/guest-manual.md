@@ -14,7 +14,7 @@ Once you have signed in, a browser agent that supports WebMCP can help find a pu
 
 ## Connect an assistant
 
-This feature is not available yet. It stays switched off until the household's operator turns it on, and the steps below describe how it works after that. Claude comes first; ChatGPT follows later.
+This feature is not available yet. You may already see **Connected assistants** near the top of the page when signed in, and in the privacy notice, but no assistant can connect until the household's operator enables one. The steps below describe how it works after that. Claude comes first; ChatGPT follows later.
 
 ### Connect
 
@@ -78,6 +78,8 @@ Submission queues a run and displays its progress. A normal request can place a 
 - **Expired hold:** those rooms are no longer reserved. Use change controls if they are still offered. Otherwise contact your host for a new invitation, or cancel the old request.
 - **Failed run:** follow the displayed recovery guidance. A technical failure is not an approval.
 
+If you lose the connection, leave the form open. Reconnecting does not send anything. Check your invitation or visit in another tab before you try again. Ask your host if the result is unclear. A new search keeps your text but requires another room review. Refreshing or closing a page can erase an unsent draft.
+
 Households can configure their children-family limit and whether parties with pets may overlap. Capacity remains a hard boundary. A host's approval of a special request does not override a rule or an occupancy conflict. Availability and policy are checked again when a booking is written or resumed.
 
 ## 5. Change, cancel or withdraw
@@ -86,6 +88,8 @@ Use **Request a change** to describe new dates or another change. If your messag
 
 The cancellation control shows the exact current stay and requires your explicit confirmation. An invitation without an active visit offers withdrawal of the request instead. If the stay changes between review and confirmation, you must review the refreshed state; stale details are not accepted.
 
+If the reply is missing on an invitation or reminder page, keep that page open. Reconnect and choose **Check result**. You can check for 15 minutes after cancellation. A broken invitation link alone cannot tell you whether it succeeded. If you closed the page, check **My visits** with your linked account or ask your host.
+
 Confirmed cancellation releases the rooms and retires associated outstanding decisions, runs, reconfirmation jobs and obsolete delivery work. Your invitation then stops granting guest access. Ask your host for a new invitation if your plans change again.
 
 ## 6. Reconfirm and choose reminders
@@ -93,6 +97,8 @@ Confirmed cancellation releases the rooms and retires associated outstanding dec
 Three days before arrival, the coordinator requests reconfirmation. Return to your invitation and choose **Yes, we are coming** or request a change. If no answer is recorded after 24 hours, the household receives a follow-up task. Delivery problems are shown separately from an unanswered request.
 
 Real guests can optionally enable email reminders with explicit consent. Enter an address and open the verification email. Opening its link only displays a review; the verification POST requires a deliberate confirmation. For a matching claimed party, the server can use a verified Google address directly. A typed address is never treated as verified just because it was entered.
+
+If verification loses its reply, choose **Check result** on the same page. This can restore your access for up to 15 minutes after verification while the link and consent remain valid. If you lose that page, check reminder preferences through the original invitation or **My visits**. Ask the host for access if neither is available. Check before requesting another email.
 
 A reminder's return link opens the authorized visit, including reconfirmation, changes and cancellation. Its capability is checked on every request. Changing the address, opting out, cancellation, revocation or expiry can invalidate old links. After an address update from an email session, use the new verification guidance rather than the old session.
 

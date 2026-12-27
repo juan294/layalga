@@ -133,6 +133,7 @@ describe("actual guest preference recommendations", () => {
       expect(tooMany).toMatchObject({
         status: "error",
         error: "none",
+        criteria: { ...criteria, adults: 3 },
         options: [],
       });
     } finally {

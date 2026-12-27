@@ -1,3 +1,4 @@
+import type { Sql, TransactionSql } from "postgres";
 import { verifiedHostDecisionContext } from "@/agent/host-decision-context";
 import type { Clock } from "@/core/clock";
 import { sqlClient, type DatabaseClient } from "@/core/db/client";
@@ -8,9 +9,11 @@ import { parseServerEnvironment } from "@/lib/server/env";
 import { currentSeason, type Season } from "@/lib/season";
 
 import { escapeHtml, monoSpan, renderEmailDocument } from "./email-template";
-import { sesSend, type EmailSender } from "./ses-client";
+import { lockHostEmail } from "./host-email-settings";
+import { EmailNotSentError, sesSend, type EmailSender } from "./ses-client";
 
-const RETRY_AFTER_MS = 5 * 60 * 1_000;
+const FIVE_MINUTES = 5 * 60 * 1_000;
+const MAX_ATTEMPTS = 3;
 const OBSOLETE_NOTIFICATION = "ObsoleteNotification";
 
 interface CandidateRow {
@@ -24,7 +27,7 @@ interface CandidateRow {
   to_address: string;
   existing_id: string | null;
   existing_status: HostEmailPingStatus | null;
-  existing_created_at: Date | string | null;
+  attempts: number;
 }
 
 export interface PendingPingCandidate {
@@ -39,7 +42,7 @@ export interface PendingPingCandidate {
   stay?: readonly [string, string];
   existingId: string | null;
   existingStatus: HostEmailPingStatus | null;
-  existingCreatedAt: Date | null;
+  attempts: number;
 }
 
 export interface DispatchResult {
@@ -62,19 +65,16 @@ export interface RenderedPing {
   html: string;
 }
 
-/**
- * Finds every host who should receive a `pending_decision` or
- * `reconfirm_escalation` email ping, joined to the address consent allows
- * and to any existing `host_email_pings` row so the caller can decide
- * whether to insert, retry, or skip. Guests are never selected: candidates
- * come only from `public.hosts` joined to `public.host_identity_claims`.
- */
+/** A targeted read rechecks live eligibility even while the selected attempt is reserved. */
 export async function selectPendingPings(
-  database: DatabaseClient,
+  database: DatabaseClient | TransactionSql,
   now: Date,
-  target?: Pick<PendingPingCandidate, "kind" | "sourceId" | "hostId" | "homeId">,
+  target?: Pick<
+    PendingPingCandidate,
+    "kind" | "sourceId" | "hostId" | "homeId"
+  >,
 ): Promise<PendingPingCandidate[]> {
-  const sql = sqlClient(database);
+  const sql = "$client" in database ? database.$client : database;
   // Restrict each source before its joins when revalidating one claimed ping.
   const decisionScope = target
     ? sql`d.id = ${target.sourceId} and d.home_id = ${target.homeId}
@@ -91,12 +91,14 @@ export async function selectPendingPings(
       select
         d.id as source_id,
         d.home_id,
+        d.created_at,
         d.run_id,
         d.visit_id,
         d.reason
       from public.pending_decisions d
       where d.status = 'pending'
         and ${decisionScope}
+        and d.created_at <= ${now.toISOString()}
         and d.created_at > ${now.toISOString()}::timestamptz - interval '7 days'
     ),
     decision_candidates as (
@@ -104,15 +106,16 @@ export async function selectPendingPings(
         decisions.source_id,
         'pending_decision'::text as kind,
         decisions.home_id,
+        decisions.created_at,
         host.id as host_id,
         host.locale,
         decisions.reason,
         coalesce(party.family_name, '') as party_name
       from decisions
       join public.hosts host on host.home_id = decisions.home_id
-      left join public.runs run on run.id = decisions.run_id
-      left join public.visits visit on visit.id = decisions.visit_id
-      left join public.invitations invitation on invitation.id = coalesce(
+      left join public.runs run on run.id = decisions.run_id and run.home_id = decisions.home_id
+      left join public.visits visit on visit.id = decisions.visit_id and visit.home_id = decisions.home_id
+      left join public.invitations invitation on invitation.home_id = decisions.home_id and invitation.id = coalesce(
         visit.invitation_id,
         case
           when run.payload->>'invitationId' ~* '^[0-9a-f-]{36}$'
@@ -121,7 +124,7 @@ export async function selectPendingPings(
         end
       )
       left join public.parties party
-        on party.id = coalesce(visit.party_id, invitation.party_id)
+        on party.id = coalesce(visit.party_id, invitation.party_id) and party.home_id = decisions.home_id
       where ${target ? sql`host.id = ${target.hostId}` : sql`true`}
         and (visit.id is null or visit.status <> 'cancelled')
         and (invitation.id is null or invitation.status <> 'cancelled')
@@ -137,25 +140,31 @@ export async function selectPendingPings(
         notification.id as source_id,
         'reconfirm_escalation'::text as kind,
         notification.home_id,
+        notification.created_at,
         host.id as host_id,
         host.locale,
         null::jsonb as reason,
         coalesce(party.family_name, '') as party_name
       from public.notifications notification
+      join public.homes home on home.id = notification.home_id
       join public.hosts host
         on host.id = notification.recipient_id
        and host.home_id = notification.home_id
-      left join public.visits visit on visit.id = notification.visit_id
-      left join public.invitations invitation on invitation.id = visit.invitation_id
-      left join public.parties party on party.id = visit.party_id
+      join public.visits visit on visit.id = notification.visit_id and visit.home_id = notification.home_id
+      left join public.invitations invitation on invitation.id = visit.invitation_id and invitation.home_id = notification.home_id
+      left join public.parties party on party.id = visit.party_id and party.home_id = notification.home_id
       where notification.kind = 'reconfirm_escalation'
         and ${escalationScope}
+        and notification.created_at <= ${now.toISOString()}
+        and notification.created_at > ${now.toISOString()}::timestamptz - interval '90 days'
         and notification.recipient_kind = 'host'
         and visit.status = 'escalated'
+        and notification.created_at >= visit.reconfirm_requested_at
+        and upper(visit.stay) > (${now.toISOString()}::timestamptz at time zone home.timezone)::date
         and (invitation.id is null or invitation.status <> 'cancelled')
     ),
     stay_request_candidates as (
-      select r.id as source_id, 'pending_stay_request'::text as kind, r.home_id,
+      select r.id as source_id, 'pending_stay_request'::text as kind, r.home_id, r.created_at,
         host.id as host_id, host.locale,
         jsonb_build_object('arrival', lower(r.stay)::text, 'departure', upper(r.stay)::text) as reason,
         ''::text as party_name
@@ -163,9 +172,15 @@ export async function selectPendingPings(
       join public.homes home on home.id = r.home_id
       join public.hosts host on host.home_id = r.home_id
       where r.status = 'pending'
+        and r.created_at <= ${now.toISOString()}
+        and r.created_at > ${now.toISOString()}::timestamptz - interval '90 days'
         and lower(r.stay) >= (${now.toISOString()}::timestamptz at time zone home.timezone)::date
-        and ${target ? sql`r.id = ${target.sourceId} and r.home_id = ${target.homeId}
-          and host.id = ${target.hostId} and ${target.kind} = 'pending_stay_request'` : sql`true`}
+        and ${
+          target
+            ? sql`r.id = ${target.sourceId} and r.home_id = ${target.homeId}
+          and host.id = ${target.hostId} and ${target.kind} = 'pending_stay_request'`
+            : sql`true`
+        }
     ),
     candidates as (
       select * from stay_request_candidates
@@ -185,7 +200,7 @@ export async function selectPendingPings(
       claim.normalized_email as to_address,
       ping.id as existing_id,
       ping.status as existing_status,
-      ping.created_at as existing_created_at
+      coalesce(ping.attempts, 0) as attempts
     from candidates candidate
     -- A host can have more than one host_identity_claims row (one per
     -- pre-provisioned address); pick a single deterministic address per
@@ -209,7 +224,16 @@ export async function selectPendingPings(
      and ping.host_id = candidate.host_id
     where coalesce(settings.email_pings, true)
       and ping.error_name is distinct from ${OBSOLETE_NOTIFICATION}
-    order by candidate.source_id, candidate.host_id
+      and ${
+        target
+          ? sql`true`
+          : sql`(ping.id is null or (
+        ping.status in ('reserved','retryable') and ping.attempts < ${MAX_ATTEMPTS}
+        and ping.next_action_at <= ${now.toISOString()}
+      ))`
+      }
+    order by coalesce(ping.next_action_at,candidate.created_at),candidate.kind,candidate.source_id,candidate.host_id
+    limit 25
   `;
 
   return rows.map((row) => {
@@ -229,114 +253,222 @@ export async function selectPendingPings(
       stay: context?.stay ?? requestStay(row),
       existingId: row.existing_id,
       existingStatus: row.existing_status,
-      existingCreatedAt: row.existing_created_at
-        ? new Date(row.existing_created_at)
-        : null,
+      attempts: row.attempts,
     };
   });
 }
 
-/**
- * Sends the outstanding host email pings. Only sends when `EMAIL=ses`.
- * Idempotent: a candidate that already has a `sent` row, or a `sending`
- * or `failed` row younger than five minutes, is skipped; an older
- * `sending` or `failed` row is reclaimed for retry.
- */
+type Reservation = { id: string; attempts: number; to_address: string };
+type Outcome = "sent" | "skipped" | "failed";
+
 export async function dispatchHostEmailPings(
   database: DatabaseClient,
   clock: Clock,
   send: EmailSender = sesSend,
 ): Promise<DispatchResult> {
   const config = parseServerEnvironment();
-  if (config.email !== "ses" || !config.sesFromAddress) {
-    return { sent: 0, skipped: 0 };
-  }
-  const fromAddress = config.sesFromAddress;
+  const result = { sent: 0, skipped: 0 };
+  if (config.email !== "ses" || !config.sesFromAddress) return result;
   const sql = sqlClient(database);
-  const now = clock.now();
-  const candidates = await selectPendingPings(database, now);
-
-  let sent = 0;
-  let skipped = 0;
-
-  for (const candidate of candidates) {
-    // A failed send (caught below) counts toward neither total: the row is
-    // left `failed` for `reclaimStalePing` to retry on a later dispatch.
+  // An authorized send can have reached SES. Only the matching receipt can settle it.
+  await sql`update public.host_email_pings
+    set status=case when status='dispatching' then 'unknown' else 'exhausted' end,
+      error_name=case when status='dispatching' then 'UnknownDelivery' else 'ReservationExpired' end,
+      next_action_at=null
+    where (status='dispatching' or (status='reserved' and attempts>=${MAX_ATTEMPTS}))
+      and next_action_at<=${clock.now().toISOString()}`;
+  for (const candidate of await selectPendingPings(sql, clock.now())) {
     const outcome = await sendCandidatePing(
       sql,
       candidate,
-      fromAddress,
-      now,
+      config.sesFromAddress,
+      clock,
       send,
     );
-    if (outcome === "sent") sent += 1;
-    else if (outcome === "skipped") skipped += 1;
+    if (outcome === "sent") result.sent++;
+    else if (outcome === "skipped") result.skipped++;
   }
-
-  return { sent, skipped };
+  return result;
 }
 
-/**
- * Renders, claims, sends, and marks one candidate's ping. Split out of
- * `dispatchHostEmailPings` so each step (claim, render, send, mark) reads as
- * its own unit rather than one long loop body.
- */
+async function reserve(sql: Sql, candidate: PendingPingCandidate, now: Date) {
+  const at = now.toISOString();
+  const expiry = new Date(now.getTime() + FIVE_MINUTES).toISOString();
+  if (candidate.existingId) {
+    const [row] = await sql<Reservation[]>`
+      update public.host_email_pings
+      set status='reserved', attempts=attempts+1, next_action_at=${expiry}, error_name=null
+      where id=${candidate.existingId} and status=${candidate.existingStatus}
+        and attempts=${candidate.attempts} and attempts<${MAX_ATTEMPTS}
+        and status in ('reserved','retryable') and next_action_at<=${at}
+      returning id, attempts, to_address`;
+    return row;
+  }
+  const [row] = await sql<Reservation[]>`
+    insert into public.host_email_pings (
+      home_id,host_id,kind,source_id,to_address,subject,status,created_at,attempts,next_action_at
+    ) values (
+      ${candidate.homeId},${candidate.hostId},${candidate.kind},${candidate.sourceId},
+      ${candidate.toAddress},${pingSubject(candidate.kind, candidate.locale)},'reserved',${at},1,${expiry}
+    ) on conflict (kind,source_id,host_id) do nothing
+    returning id, attempts, to_address`;
+  return row;
+}
+
+async function finishUnsent(
+  sql: Sql | TransactionSql,
+  row: Reservation,
+  now: Date,
+  expected: "reserved" | "dispatching",
+  reason:
+    | "UnknownDelivery"
+    | "EmailNotSentError"
+    | "PreparationFailed"
+    | "ContentChanged"
+    | typeof OBSOLETE_NOTIFICATION,
+): Promise<Outcome> {
+  const status =
+    reason === "UnknownDelivery"
+      ? "unknown"
+      : reason === OBSOLETE_NOTIFICATION || row.attempts >= MAX_ATTEMPTS
+        ? "exhausted"
+        : "retryable";
+  const retry =
+    status === "retryable"
+      ? new Date(now.getTime() + row.attempts * FIVE_MINUTES).toISOString()
+      : null;
+  const [updated] = await sql`update public.host_email_pings
+    set status=${status}, error_name=${reason}, next_action_at=${retry}
+    where id=${row.id} and attempts=${row.attempts} and status=${expected}
+    returning id`;
+  return updated ? "failed" : "skipped";
+}
+
+async function lockSource(tx: TransactionSql, candidate: PendingPingCandidate) {
+  const { sourceId, homeId } = candidate;
+  switch (candidate.kind) {
+    case "pending_decision":
+      await tx`select id from public.pending_decisions where id=${sourceId} and home_id=${homeId} for update`;
+      break;
+    case "pending_stay_request":
+      await tx`select id from public.stay_requests where id=${sourceId} and home_id=${homeId} for update`;
+      break;
+    case "reconfirm_escalation":
+      await tx`select v.id from public.notifications n join public.visits v on v.id=n.visit_id and v.home_id=n.home_id
+        where n.id=${sourceId} and n.home_id=${homeId} for update of v`;
+      break;
+  }
+}
+
+function sameContent(a: PendingPingCandidate, b: PendingPingCandidate) {
+  return (
+    a.locale === b.locale &&
+    a.partyName === b.partyName &&
+    a.reasonCode === b.reasonCode &&
+    a.stay?.[0] === b.stay?.[0] &&
+    a.stay?.[1] === b.stay?.[1]
+  );
+}
+
+async function authorize(
+  sql: Sql,
+  candidate: PendingPingCandidate,
+  row: Reservation,
+  clock: Clock,
+  subject: string,
+  season: Season,
+) {
+  return sql.begin(async (tx) => {
+    await lockHostEmail(tx, candidate.homeId, candidate.hostId);
+    await lockSource(tx, candidate);
+    const [owned] = await tx`select id from public.host_email_pings
+      where id=${row.id} and attempts=${row.attempts} and status='reserved' for update`;
+    if (!owned) return false;
+    const now = clock.now();
+    const [current] = await selectPendingPings(tx, now, candidate);
+    if (
+      !current ||
+      current.toAddress !== candidate.toAddress ||
+      row.to_address !== current.toAddress
+    ) {
+      await finishUnsent(tx, row, now, "reserved", OBSOLETE_NOTIFICATION);
+      return false;
+    }
+    if (!sameContent(candidate, current) || season !== currentSeason(now)) {
+      await finishUnsent(tx, row, now, "reserved", "ContentChanged");
+      return false;
+    }
+    const at = clock.now();
+    const [authorized] = await tx`update public.host_email_pings
+      set status='dispatching',subject=${subject},next_action_at=${new Date(at.getTime() + FIVE_MINUTES).toISOString()}
+      where id=${row.id} and attempts=${row.attempts} and status='reserved' and next_action_at>${at.toISOString()}
+      returning id`;
+    return Boolean(authorized);
+  });
+}
+
 async function sendCandidatePing(
-  sql: ReturnType<typeof sqlClient>,
+  sql: Sql,
   candidate: PendingPingCandidate,
   fromAddress: string,
-  now: Date,
+  clock: Clock,
   send: EmailSender,
-): Promise<"sent" | "skipped" | "failed"> {
-  const rendered = renderPing(candidate.kind, candidate.locale, {
-    partyName: candidate.partyName,
-    link: pingLink(candidate.kind, candidate.locale, candidate.sourceId),
-    stay: candidate.stay,
-    reasonCode: candidate.reasonCode,
-    season: currentSeason(now),
-    fromAddress,
-  });
-
-  const pingId = candidate.existingId
-    ? await reclaimStalePing(sql, candidate, now)
-    : await claimNewPing(sql, candidate, rendered.subject, now);
-
-  if (!pingId) return "skipped";
-
+): Promise<Outcome> {
+  const row = await reserve(sql, candidate, clock.now());
+  if (!row) return "skipped";
+  let rendered: RenderedPing;
   try {
-    const [current] = await selectPendingPings(sql, now, candidate);
-    if (!current || current.toAddress !== candidate.toAddress) {
-      // Keep the terminal reason without claiming an email was sent. The
-      // selector excludes this marker so an obsolete row is never retried.
-      await sql`
-        update public.host_email_pings
-        set status = 'failed', error_name = ${OBSOLETE_NOTIFICATION}
-        where id = ${pingId} and status = 'sending'
-      `;
-      return "skipped";
-    }
-    const { messageId } = await send({
+    const season = currentSeason(clock.now());
+    rendered = renderPing(candidate.kind, candidate.locale, {
+      partyName: candidate.partyName,
+      link: pingLink(candidate.kind, candidate.locale, candidate.sourceId),
+      stay: candidate.stay,
+      reasonCode: candidate.reasonCode,
+      season,
       fromAddress,
-      toAddress: candidate.toAddress,
-      subject: rendered.subject,
-      text: rendered.text,
-      html: rendered.html,
     });
-    await sql`
-      update public.host_email_pings
-      set status = 'sent', message_id = ${messageId}, sent_at = now()
-      where id = ${pingId}
-    `;
-    return "sent";
+    if (
+      !(await authorize(sql, candidate, row, clock, rendered.subject, season))
+    )
+      return "skipped";
+  } catch {
+    // A lost commit reply may already have moved the row to dispatching.
+    return finishUnsent(sql, row, clock.now(), "reserved", "PreparationFailed");
+  }
+  let messageId: string;
+  try {
+    ({ messageId } = await send({
+      fromAddress,
+      toAddress: row.to_address,
+      ...rendered,
+    }));
+    if (!messageId?.trim()) throw new Error("Missing acceptance");
   } catch (error) {
-    const errorName = error instanceof Error ? error.name : "UnknownError";
-    await sql`
-      update public.host_email_pings
-      set status = 'failed', error_name = ${errorName}
-      where id = ${pingId}
-    `;
-    console.error("[EMAIL_PING_FAILED]", { id: pingId, errorName });
-    return "failed";
+    return finishUnsent(
+      sql,
+      row,
+      clock.now(),
+      "dispatching",
+      error instanceof EmailNotSentError
+        ? "EmailNotSentError"
+        : "UnknownDelivery",
+    );
+  }
+  try {
+    const [accepted] = await sql`update public.host_email_pings
+      set status='sent', message_id=${messageId}, sent_at=${clock.now().toISOString()}, next_action_at=null, error_name=null
+      where id=${row.id} and attempts=${row.attempts} and status in ('dispatching','unknown')
+      returning id`;
+    return accepted ? "sent" : "skipped";
+  } catch {
+    // A database error after SES acceptance is never a provider rejection.
+    return finishUnsent(
+      sql,
+      row,
+      clock.now(),
+      "dispatching",
+      "UnknownDelivery",
+    );
   }
 }
 
@@ -358,52 +490,6 @@ export async function dispatchHostEmailPingsSafely(
     console.error("[EMAIL_PING_DISPATCH_FAILED]", { errorName });
     return null;
   }
-}
-
-async function claimNewPing(
-  sql: ReturnType<typeof sqlClient>,
-  candidate: PendingPingCandidate,
-  subject: string,
-  now: Date,
-): Promise<string | null> {
-  const [row] = await sql<{ id: string }[]>`
-    insert into public.host_email_pings (
-      home_id, host_id, kind, source_id, to_address, subject, status,
-      created_at
-    ) values (
-      ${candidate.homeId}, ${candidate.hostId}, ${candidate.kind},
-      ${candidate.sourceId}, ${candidate.toAddress}, ${subject}, 'sending',
-      ${now.toISOString()}
-    )
-    on conflict (kind, source_id, host_id) do nothing
-    returning id
-  `;
-  return row?.id ?? null;
-}
-
-async function reclaimStalePing(
-  sql: ReturnType<typeof sqlClient>,
-  candidate: PendingPingCandidate,
-  now: Date,
-): Promise<string | null> {
-  if (
-    !candidate.existingId ||
-    !candidate.existingStatus ||
-    (candidate.existingStatus !== "sending" &&
-      candidate.existingStatus !== "failed") ||
-    !candidate.existingCreatedAt ||
-    now.getTime() - candidate.existingCreatedAt.getTime() < RETRY_AFTER_MS
-  ) {
-    return null;
-  }
-  const [row] = await sql<{ id: string }[]>`
-    update public.host_email_pings
-    set status = 'sending', message_id = null, error_name = null
-    where id = ${candidate.existingId}
-      and status = ${candidate.existingStatus}
-    returning id
-  `;
-  return row?.id ?? null;
 }
 
 function requestStay(row: CandidateRow): readonly [string, string] | undefined {
@@ -452,11 +538,27 @@ const REASON_PHRASES: Record<
   other: { en: "approval for a request", es: "aprobación para una solicitud" },
 };
 
+function pingSubject(kind: HostEmailPingKind, locale: "en" | "es") {
+  const es = locale === "es";
+  if (kind === "pending_stay_request")
+    return es
+      ? "Solicitud de estancia en L’Ayalga"
+      : "Stay request at L’Ayalga";
+  if (kind === "reconfirm_escalation")
+    return es
+      ? "Reconfirmación pendiente en L’Ayalga"
+      : "Reconfirmation needed at L’Ayalga";
+  return es
+    ? "Una decisión te espera en L’Ayalga"
+    : "A decision is waiting for you at L’Ayalga";
+}
+
 export function renderPing(
   kind: HostEmailPingKind,
   locale: "en" | "es",
   context: PingContext,
 ): RenderedPing {
+  const subject = pingSubject(kind, locale);
   const partyName =
     context.partyName || (locale === "es" ? "Una familia" : "A family");
   const partyStrong = `<strong>${escapeHtml(partyName)}</strong>`;
@@ -468,9 +570,6 @@ export function renderPing(
 
   if (kind === "pending_stay_request") {
     const es = locale === "es";
-    const subject = es
-      ? "Solicitud de estancia en L’Ayalga"
-      : "Stay request at L’Ayalga";
     const dates = context.stay?.join(" – ") ?? "";
     const prompt = es
       ? "Revisa las fechas y habitaciones solicitadas."
@@ -492,10 +591,6 @@ export function renderPing(
     };
   }
   if (kind === "reconfirm_escalation") {
-    const subject =
-      locale === "es"
-        ? `Reconfirmación pendiente en L’Ayalga`
-        : `Reconfirmation needed at L’Ayalga`;
     const text =
       locale === "es"
         ? `${partyName} no ha reconfirmado su visita. Revísalo ahora: ${context.link}`
@@ -507,7 +602,8 @@ export function renderPing(
         locale === "es"
           ? `${partyName} no ha reconfirmado su visita. Revísalo ahora.`
           : `${partyName} has not reconfirmed their visit. Review it now.`,
-      eyebrow: locale === "es" ? "Reconfirmación pendiente" : "Reconfirmation needed",
+      eyebrow:
+        locale === "es" ? "Reconfirmación pendiente" : "Reconfirmation needed",
       headline:
         locale === "es"
           ? `${partyName} no ha reconfirmado su visita`
@@ -528,10 +624,6 @@ export function renderPing(
     : locale === "es"
       ? "fechas pendientes"
       : "dates pending";
-  const subject =
-    locale === "es"
-      ? `Una decisión te espera en L’Ayalga`
-      : `A decision is waiting for you at L’Ayalga`;
   const text =
     locale === "es"
       ? `${partyName} solicita ${reasonLabel} para ${stayText}. Revisa y decide: ${context.link}`
@@ -545,7 +637,9 @@ export function renderPing(
         : `${partyName} is requesting ${reasonLabel} for ${stayText}. Review and decide.`,
     eyebrow: locale === "es" ? "Decisión pendiente" : "Decision pending",
     headline:
-      locale === "es" ? "Una decisión te espera" : "A decision is waiting for you",
+      locale === "es"
+        ? "Una decisión te espera"
+        : "A decision is waiting for you",
     bodyHtml:
       locale === "es"
         ? `${partyStrong} solicita ${reasonLabel} para ${monoSpan(stayText)}. Revisa la solicitud y decide si la casa puede acogerla.`

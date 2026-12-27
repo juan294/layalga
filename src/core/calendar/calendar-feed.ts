@@ -16,6 +16,8 @@ export interface IssueCalendarFeedInput {
   label: string;
   locale: Locale;
   secret: string;
+  mode?: "submit" | "check";
+  attempt?: string;
 }
 
 export interface IssuedCalendarFeed {
@@ -42,19 +44,49 @@ export const MAX_CALENDAR_EVENTS = 500;
 export async function issueCalendarFeed(
   database: DatabaseClient,
   input: IssueCalendarFeedInput,
-): Promise<IssuedCalendarFeed> {
+): Promise<IssuedCalendarFeed | null> {
   const label = input.label.trim();
-  if (!label) throw new RangeError("Calendar feed label is required");
-  const issued = issueCalendarFeedToken(input.secret);
+  if (!label || label.length > 120)
+    throw new RangeError("Invalid calendar feed label");
+  if (input.locale !== "en" && input.locale !== "es")
+    throw new RangeError("Invalid calendar feed locale");
+  if (input.mode === "check" && input.attempt === undefined) return null;
+  const issued = issueCalendarFeedToken(
+    input.secret,
+    input.attempt === undefined
+      ? undefined
+      : {
+          homeId: input.homeId,
+          hostId: input.hostId,
+          attempt: input.attempt,
+        },
+  );
+  const tokenHash = Buffer.from(issued.tokenHash);
 
   return sqlClient(database).begin(async (transaction) => {
     await lockHomeAndHost(transaction, input.homeId, input.hostId);
+    // The home lock serializes issuance and revocation. A revoked hash stays spent.
+    if (input.attempt !== undefined) {
+      const [existing] = await transaction<{ id: string; matches: boolean }[]>`
+        select id, (home_id = ${input.homeId} and created_by_host_id = ${input.hostId}
+          and label = ${label} and locale = ${input.locale} and revoked_at is null) as matches
+        from public.calendar_feeds where token_hash = ${tokenHash}
+      `;
+      if (existing?.matches)
+        return {
+          id: existing.id,
+          label,
+          locale: input.locale,
+          token: issued.token,
+        };
+      if (existing || input.mode === "check") return null;
+    }
     const [feed] = await transaction<{ id: string }[]>`
       insert into public.calendar_feeds (
         home_id, created_by_host_id, label, locale, token_hash
       ) values (
         ${input.homeId}, ${input.hostId}, ${label}, ${input.locale},
-        ${Buffer.from(issued.tokenHash)}
+        ${tokenHash}
       )
       returning id
     `;

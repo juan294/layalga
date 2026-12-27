@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, expect, it, onTestFinished } from "vitest";
 
+import { configuredScheduler, NoopScheduler } from "@/agent/scheduler";
 import { closeDatabase, getDatabaseConnection } from "@/core/db/client";
+import { noopJobScheduler } from "@/core/reconfirmation/jobs";
 import {
   createPrivateRoomBlock,
   RoomOperationConflictError,
@@ -124,6 +126,55 @@ async function assertBooked(
     where home_id=${homeId} and visit_id=${visitId} and status='confirmed'`,
   ).toEqual([{ linked: 1 }]);
 }
+
+it.each([
+  ["configured", configuredScheduler({ env: { SCHEDULER: "none" } })],
+  ["built-in", noopJobScheduler],
+] as const)(
+  "leaves the committed chase untouched with the %s no-op scheduler",
+  async (_, scheduler) => {
+    const { homeId, hosts, roomIds, propose } = await household();
+    const { id } = await propose();
+    const booked = await decideRequestedStay(hosts[0]!, id, 1, "confirm", {
+      scheduler,
+    });
+    await assertBooked(homeId, roomIds, booked.visitId);
+    // Both rows are written in one savepoint. Even taking and then releasing
+    // an unnecessary scheduler claim would change the job's row version.
+    const jobs = await sql()`
+    select j.xmin = v.xmin as same_write,
+      j.due_at = '2090-06-28T07:00:00Z'::timestamptz as on_time, j.external_ref
+    from public.scheduled_jobs j join public.visits v on v.id=j.visit_id
+    where j.visit_id=${booked.visitId}
+  `;
+    expect(jobs).toEqual([
+      {
+        same_write: true,
+        on_time: true,
+        external_ref: null,
+      },
+    ]);
+  },
+);
+
+it("calls a custom scheduler derived from the no-op once, even when confirmation is replayed", async () => {
+  const { hosts, propose } = await household();
+  const { id } = await propose();
+  class LocalScheduler extends NoopScheduler {
+    calls = 0;
+    override async schedule() {
+      this.calls++;
+      return null;
+    }
+  }
+  const scheduler = new LocalScheduler();
+  const confirm = () =>
+    decideRequestedStay(hosts[0]!, id, 1, "confirm", { scheduler });
+  const booked = await confirm();
+  expect(booked.status).toBe("confirmed");
+  expect(await confirm()).toEqual({ ...booked, replayed: true });
+  expect(scheduler.calls).toBe(1);
+});
 
 it("races opposite answers from two hosts and preserves the actual winner on every retry", async () => {
   const { homeId, hosts, roomIds, propose } = await household();

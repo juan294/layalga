@@ -184,8 +184,7 @@
         "pending": "Guardando…",
         "saved": "Guardado.",
         "invalid": "Revisa las fechas, las habitaciones y los datos obligatorios. La fecha final debe ser posterior a la inicial.",
-        "conflict": "Este cambio entra en conflicto con una reserva o restricción existente. Revisa el libro de habitaciones y vuelve a intentarlo.",
-        "failed": "No se pudo guardar el cambio. Vuelve a intentarlo."
+        "conflict": "Este cambio entra en conflicto con una reserva o restricción existente. Revisa el libro de habitaciones y vuelve a intentarlo."
       },
       "eyebrow": "Plano de la casa",
       "title": "Libro de habitaciones",
@@ -240,6 +239,12 @@
       "noProposals": "No hay propuestas de habitaciones pendientes.",
       "feedsTitle": "Calendarios familiares",
       "feedsHelp": "Crea enlaces de suscripción independientes y revocables para tus dispositivos y el calendario familiar.",
+      "feedReference": "Creado el {created} · Ref. {reference}",
+      "feedAccountChanged": "Tu cuenta ha cambiado. Consulta los calendarios activos antes de crear otro.",
+      "reloadRooms": "Volver a cargar Habitaciones",
+      "feedRecovery": "Si pierdes un enlace, consulta los calendarios activos. Revoca el que corresponda antes de crear otro.",
+      "feedRevoked": "Calendario revocado.",
+      "revokeUnconfirmed": "No hemos podido confirmar la revocación. Consulta los calendarios activos antes de volver a intentarlo.",
       "feedLabel": "Etiqueta del calendario",
       "issueFeed": "Crear calendario",
       "working": "Procesando…",
@@ -319,6 +324,7 @@
       "eyebrow": "Notificaciones",
       "title": "Avisos por correo",
       "description": "Se envían correos a {address} cuando una decisión te necesita o una reconfirmación se escala.",
+      "unconfirmed": "Puede que no te haya llegado un aviso por correo. Revisa las solicitudes, las decisiones pendientes y las visitas actuales.",
       "turnOff": "Desactivar avisos por correo",
       "turnOn": "Activar avisos por correo",
       "statusOn": "Los avisos por correo están activados.",
@@ -329,7 +335,10 @@
       "eyebrow": "Huéspedes recurrentes",
       "title": "Lo que L’Ayalga recuerda",
       "description": "El coordinador recuerda los hábitos de llegada, las necesidades de habitación, las mascotas y las notas de accesibilidad de cada familia entre invitaciones. Olvidar borra todo lo recordado sobre una familia.",
-      "recordsEmpty": "Todavía no se recuerda nada sobre esta familia.",
+      "recordsEmpty": "No hay registros que mostrar para esta familia.",
+      "unavailable": "No se han podido cargar los registros de esta familia.",
+      "reload": "Volver a cargar los registros",
+      "erased": "Se ha completado y registrado el borrado.",
       "forget": "Olvidar a esta familia",
       "remembered": "La casa recuerda"
     },
@@ -357,8 +366,23 @@
       "retryApproving": "Reintentando aprobación…",
       "retryDeclined": "Reintentar rechazo",
       "retryDeclining": "Reintentando rechazo…",
-      "retryHelp": "La decisión se guardó, pero la reserva no terminó. Reintenta la misma decisión.",
-      "applying": "La decisión se guardó y se está aplicando."
+      "approved": "Aprobación guardada.",
+      "declined": "Rechazo guardado.",
+      "notStarted": "El proceso aún no ha comenzado.",
+      "retryHelp": "El último intento se detuvo antes de empezar. Vuelve a intentar aplicar la decisión guardada.",
+      "savedBy": "Decisión guardada por",
+      "otherHost": "Solo esa persona puede reintentarlo.",
+      "applying": "El proceso está en cola o en curso.",
+      "run": "Ver progreso",
+      "rateLimit": "Ha habido demasiadas solicitudes recientes. Inténtalo más tarde.",
+      "activeLimit": "Hay demasiadas tareas en curso. Inténtalo cuando termine alguna.",
+      "invalid": "Revisa la nota y elige Aprobar o Rechazar.",
+      "checkOutcome": "No hemos podido confirmar el resultado. Consulta Hoy antes de volver a intentarlo.",
+      "checkAgain": "Volver a consultar Hoy",
+      "review": "Es necesario revisar el resultado.",
+      "exhausted": "Se han agotado los tres intentos.",
+      "guidance": "Consulta el proceso y la actividad reciente. Si el resultado no está claro, facilita esta referencia al responsable del sitio.",
+      "activity": "Ver actividad reciente"
     },
     "decisionReasons": {
       "children": "Los menores requieren aprobación del anfitrión",
@@ -456,7 +480,8 @@
     "findOptions": "Buscar estancias disponibles",
     "findingOptions": "Consultando el libro…",
     "noOptions": "No hay una estancia que encaje. Prueba otras fechas.",
-    "optionsError": "No se pudieron consultar las fechas disponibles.",
+    "optionsError": "Revisa las fechas y el número de huéspedes.",
+    "optionsUnavailable": "No se pudo consultar la disponibilidad. Conservamos tus datos en esta página. Vuelve a intentarlo cuando tengas conexión.",
     "optionsStale": "Las fechas o el grupo han cambiado. Busca de nuevo las estancias disponibles.",
     "partyDetailsTitle": "Quién viene",
     "stepDetails": "Paso 3 · Revisión",
@@ -479,7 +504,6 @@
     "arrivalTime": "Hora de llegada",
     "notes": "Información para tus anfitriones",
     "submitInvalid": "Revisa los datos del grupo y la estancia elegida.",
-    "submitFailed": "No se pudo enviar la estancia.",
     "submitting": "Enviando estancia…",
     "submitStay": "Enviar estancia",
     "stayLabel": "Estancia",
@@ -604,13 +628,35 @@
       "escalationSent": "Los dos anfitriones recibieron el aviso."
     }
   },
+  "Recovery": {
+    "check": "Comprobar el resultado",
+    "checking": "Comprobando…",
+    "unknown": "No hemos podido confirmar el resultado. Compruébalo antes de volver a intentarlo.",
+    "calendar": "Mantén esta página abierta para recuperar el mismo enlace. Si sales, consulta los calendarios activos antes de crear otro.",
+    "verify": "Puedes comprobarlo aquí durante 15 minutos. Si pierdes esta página, revisa las preferencias de correo desde la invitación original o Mis visitas, o consulta al anfitrión.",
+    "cancel": "Puedes comprobarlo aquí durante 15 minutos. Un enlace no válido no confirma la cancelación. Revisa Mis visitas o consulta al anfitrión.",
+    "rooms": "Abrir Habitaciones en otra pestaña",
+    "visits": "Abrir Mis visitas en otra pestaña"
+  },
+  "Connection": {
+    "offline": "Se ha perdido la conexión. Mantén esta página abierta. Comprueba los últimos cambios antes de volver a enviarlos.",
+    "waiting": "Seguimos esperando. Mantén esta página abierta.",
+    "unknown": "No hemos podido confirmar el resultado.",
+    "check": "Comprobar en otra pestaña",
+    "invitation": "Revisa tu invitación o visita. Si tienes dudas, consulta al anfitrión antes de volver a enviar.",
+    "email": "Revisa las preferencias de correo de esta invitación antes de pedir otro mensaje. Si no ves la visita, abre la invitación original o Mis visitas, o consulta al anfitrión.",
+    "rooms": "Revisa el libro de habitaciones antes de volver a guardar estos cambios.",
+    "settings": "Comprueba los ajustes guardados antes de volver a intentarlo.",
+    "memory": "Es posible que ya se hayan borrado algunos registros. Revisa cuáles quedan antes de volver a elegir Olvidar.",
+    "search": "La búsqueda sigue en curso. Tu texto se mantendrá aquí."
+  },
   "RouteStates": {
     "loadingEyebrow": "Libro del hogar",
     "loadingTitle": "Abriendo el libro…",
     "loadingBody": "Estamos reuniendo el registro más reciente del hogar.",
     "errorEyebrow": "Libro del hogar",
     "errorTitle": "No se pudo abrir esta página.",
-    "errorBody": "El registro del hogar está a salvo. Intenta abrir esta página de nuevo.",
+    "errorBody": "Es posible que se haya guardado el último cambio. Abre la página de nuevo para comprobarlo antes de volver a enviarlo.",
     "retry": "Intentar de nuevo",
     "home": "Ir al libro"
   },
@@ -640,8 +686,7 @@
     "publish": "Publicar la casa",
     "unpublish": "Retirar la publicación",
     "saved": "Se ha actualizado la ficha.",
-    "invalid": "Escribe un nombre público de entre 2 y 80 caracteres.",
-    "failed": "No se ha podido actualizar la ficha. Inténtalo de nuevo."
+    "invalid": "Escribe un nombre público de entre 2 y 80 caracteres."
   },
   "HouseholdPolicy": {
     "title": "Normas de la casa",
@@ -655,8 +700,7 @@
     "reload": "Recargar y revisar las normas actuales",
     "errors": {
       "invalid": "Elige un número entero entre 1 y 20.",
-      "stale": "Otro anfitrión ha actualizado las normas. Revisa las normas actuales antes de volver a guardar.",
-      "failed": "No se han podido guardar las normas. Inténtalo de nuevo."
+      "stale": "Otro anfitrión ha actualizado las normas. Revisa las normas actuales antes de volver a guardar."
     }
   },
   "GuestDeliveryHost": {

@@ -1,3 +1,7 @@
+import * as auth from "@/lib/auth/verified-requester";
+import * as requests from "./stay-requests";
+import { guestTurn } from "./guest-conversation";
+import { addReceiptHistory } from "@/test-support/receipt-history";
 import { randomUUID } from "node:crypto";
 import { afterAll, expect, it, onTestFinished, vi } from "vitest";
 import { closeDatabase, getDatabaseConnection } from "../db/client";
@@ -149,6 +153,53 @@ it("records exactly one pending proposal without inventory, exposes it only to t
   ).toMatchObject({ status: "withdrawn", version: 2 });
   expect(await listHostPendingStayRequests(host)).toEqual([]);
 });
+it("limits only the assistant result, after expiry, ownership and pending-first ordering", async () => {
+  const { input } = await fixture();
+  const owner = await requester(),
+    other = await requester();
+  expect(await listRequesterStayRequests(owner.userId, 20)).toEqual([]);
+  const pending = await submitStayRequest(owner, input);
+  if (pending.status !== "pending") throw new Error("Missing proposal");
+  await submitStayRequest(other, input);
+  const [old] = await addReceiptHistory(sql(), pending.requestId, 199, true);
+  await sql()`update public.stay_requests set status='pending',terminal_at=null,stay='[2000-01-01,2000-01-02)',created_at=now()-interval '1 year' where id=${old!.id}`;
+  const chat = await listRequesterStayRequests(owner.userId, 20);
+  const [expired] =
+    await sql()`select status from public.stay_requests where id=${old!.id}`;
+  expect(expired!.status).toBe("expired");
+  const assistant = await listRequesterStayRequests(owner.userId, 21);
+  const full = await listRequesterStayRequests(owner.userId);
+  expect(full).toHaveLength(200);
+  expect(full[0]!.id).toBe(pending.requestId);
+  const tied = full.slice(1, -1).map((r) => r.id);
+  expect(tied).toEqual(tied.toSorted());
+  expect(chat.map((r) => r.id)).toEqual(full.slice(0, 20).map((r) => r.id));
+  expect(assistant).toEqual(full.slice(0, 21));
+  expect(await getRequesterStayRequest(owner.userId, full[199]!.id)).toEqual(
+    full[199],
+  );
+  expect(await listRequesterStayRequests(other.userId, 20)).toHaveLength(1);
+  const identity = vi
+    .spyOn(auth, "lookUpRequester")
+    .mockResolvedValue({ status: "ok", ...owner });
+  const read = vi.spyOn(requests, "listRequesterStayRequests");
+  try {
+    const reply = await guestTurn(
+      { locale: "en", message: "My requests" },
+      undefined,
+      owner.userId,
+    );
+    expect(reply.receipts?.map((r) => r.id)).toEqual(
+      full.slice(0, 20).map((r) => r.id),
+    );
+    expect(JSON.stringify(reply)).not.toMatch(/Arrival by train|Two pillows|@/);
+    expect(read).toHaveBeenCalledWith(owner.userId, 20);
+  } finally {
+    identity.mockRestore();
+    read.mockRestore();
+  }
+});
+
 it("enforces the pending cap across concurrent distinct keys and releases one place after withdrawal", async () => {
   const { input } = await fixture();
   const owner = await requester();

@@ -106,31 +106,12 @@ describe("product and UX remediation contracts", () => {
             requestDetail: "Ground-floor access",
             overlapSummary: "1 other stay overlaps; guest names stay private",
             note: null,
-            applicationFailed: false,
+            recovery: { status: "pending" },
             requestedStay: "Sep 19, 2026 – Sep 21, 2026",
             createdAt: "Sep 7, 2026, 10:00 AM",
           },
         ]}
-        labels={{
-          empty: "No decisions",
-          reason: "Reason",
-          requestDetail: "Request detail",
-          overlap: "Overlap",
-          requestedStay: "Requested stay",
-          createdAt: "Requested at",
-          note: "Note",
-          notePlaceholder: "Optional note",
-          approve: "Approve",
-          approving: "Approving…",
-          decline: "Decline",
-          declining: "Declining…",
-          retryApproved: "Retry approval",
-          retryApproving: "Retrying approval…",
-          retryDeclined: "Retry decline",
-          retryDeclining: "Retrying decline…",
-          retryHelp: "Retry help",
-          applying: "Applying decision",
-        }}
+        labels={en.Host.decisions}
         locale="en"
       />,
     );
@@ -141,6 +122,86 @@ describe("product and UX remediation contracts", () => {
     expect(html).toContain("Sep 7, 2026, 10:00 AM");
     expect(html).toContain("Ground-floor access");
     expect(html).not.toContain("The Parkers overlaps");
+  });
+
+  function decisionCard(
+    recovery: import("@/core/decisions/host-decision").DecisionRecovery,
+    status: "approved" | "declined" = "approved",
+  ) {
+    return renderToStaticMarkup(
+      <PendingDecisions
+        decisions={[
+          {
+            id: "saved",
+            status,
+            partyName: "The Parkers",
+            partySummary: "2 adults",
+            requestedStay: "September",
+            createdAt: "Today",
+            reason: "Guest request",
+            requestDetail: null,
+            overlapSummary: null,
+            note: "Original note",
+            recovery,
+          },
+        ]}
+        labels={en.Host.decisions}
+        locale="en"
+      />,
+    );
+  }
+
+  test.each(["approved", "declined"] as const)(
+    "retries only the saved %s answer",
+    (status) => {
+      const html = decisionCard({ status: "retry" }, status);
+      expect(html).toContain('data-testid="retry-decision"');
+      expect(html).toContain(
+        status === "approved" ? "Retry approval" : "Retry decline",
+      );
+      expect(html).toContain('value="Original note"');
+      expect(html).toContain(en.Host.decisions.notStarted);
+      expect(html).not.toContain('data-testid="approve-decision"');
+    },
+  );
+
+  test("links a uniquely matched run for review without offering a retry", () => {
+    const known = decisionCard({ status: "review", runId: "run-1" });
+    expect(known).toContain("/en/runs/run-1/status?");
+    expect(known).not.toContain("retry-decision");
+    expect(decisionCard({ status: "review" })).not.toContain("/en/runs/");
+  });
+
+  test("explains an earlier attempt separately from a missing run", () => {
+    const html = decisionCard({ status: "retry", runId: "run-1" });
+    expect(html).toContain(en.Host.decisions.retryHelp);
+    expect(html).not.toContain(en.Host.decisions.notStarted);
+  });
+
+  test.each([
+    "active",
+    "review",
+    "exhausted",
+    "other_host",
+    "unavailable",
+  ] as const)("shows %s without allowing a new answer", (status) => {
+    const html = decisionCard({
+      status,
+      decidedBy: "Valeria",
+      runId: status === "active" ? "run-1" : undefined,
+    });
+    expect(html).not.toContain("<form");
+    expect(html).not.toContain("retry-decision");
+    if (status === "active")
+      expect(html).toContain("/en/runs/run-1/status?returnTo=%2Fen");
+    if (status === "other_host") expect(html).toContain("Valeria");
+    if (status === "unavailable")
+      expect(html).toContain(en.Host.decisions.checkAgain);
+    if (status === "review" || status === "exhausted") {
+      expect(html).toContain(en.Host.decisions[status]);
+      expect(html).toContain("/en/activity");
+      expect(html).toContain("saved");
+    }
   });
 
   test("backs successful run polling off without delaying the first check", () => {
