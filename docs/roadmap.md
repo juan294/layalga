@@ -1,6 +1,6 @@
 # Current product and remaining work
 
-Updated December 22, 2026. Production runs v2.6.0 at `78714c7` (live health recorded in the release evidence, 2026-11-27), described under "Latest releases". Both real-use launch releases are complete, and demo mode and its schema are gone. The [hackathon archive](archive/hackathon/README.md) keeps the judged submission. Dated research and earlier plans record decisions; they are not a current backlog.
+Updated December 27, 2026. Production runs v2.7.0 at `a125ab9` (live health recorded in the release evidence, 2026-12-27), described under "Latest releases". Both real-use launch releases are complete, and demo mode and its schema are gone. The [hackathon archive](archive/hackathon/README.md) keeps the judged submission. Dated research and earlier plans record decisions; they are not a current backlog.
 
 ## Implemented in the completion
 
@@ -32,7 +32,8 @@ The [real-use launch plan](plans/2026-10-15-real-use-launch.md) has six phases. 
 - Redraw the draw.io architecture view, which still shows the removed demo guide and clock (the Mermaid sources are current).
 - Finish activating the read-only connected-assistant channel. v2.6.0 released it switched off. Gates G0 to G5 of the [activation runbook](release/assistant-access-activation.md) passed between 2026-11-27 and 2026-12-04, so the hook, the OAuth server and the endpoint (`ASSISTANT_ACCESS=on`) are on in production. G6, the Claude pilot, started on 2026-12-04 and was paused on 2026-12-08 before any pilot check ran; the Claude client is disabled, so no assistant can connect. The synthetic pilot household was due for removal by 2026-12-18 and was still published on 2026-12-22. G6 and G7 remain, and each gate needs its own owner authorization. The plan is `plans/2026-11-25-read-only-mcp.md`.
 
-- Release the unreleased [changelog](../CHANGELOG.md#unreleased) entries (run-release fixes and dependency updates). The release must deploy AgentCore.
+- Repair the two accepted S3 issues of [v2.7.0](../CHANGELOG.md#270---2026-12-27): let a host recover when the agent stops partway through a decision, and offer a retry when the database fails before the agent starts.
+- Align `@modelcontextprotocol/server` in `package.json` (2.4.0) with the override that installs 2.3.0.
 
 ## Deliberately deferred
 
@@ -55,3 +56,5 @@ v2.5.2 shipped 2026-11-25 (main `c1e65fb`, pull request #239, AgentCore runtime 
 v2.5.3 shipped 2026-11-25 (main `26434e1`, pull request #240, AgentCore runtime version 48, no migrations; [changelog](../CHANGELOG.md#253---2026-11-25)): web sign-in refuses connected-client tokens, which is the first condition for external agent access, and sign-out works during a sign-in service outage.
 
 v2.6.0 shipped 2026-11-27 (main `78714c7`, pull request #241, AgentCore runtime version 49, migration `20261125000100_assistant_access`; [changelog](../CHANGELOG.md#260---2026-11-27)): read-only access for connected assistants, shipped switched off, the database host check and the verification page sign-out fix.
+
+v2.7.0 shipped 2026-12-27 (main `a125ab9`, pull request #256, AgentCore runtime version 50, migrations `20261226000100` to `20261226000300`; [changelog](../CHANGELOG.md#270---2026-12-27)): faster repeat stay searches, recovery after a lost connection or a lost reply, bounded host alert retries and the Next.js 16.5.3 security update. Two accepted S3 issues remain: a decision whose agent stopped partway needs an operator review, and a database fault just before the agent starts gives a review instead of a retry.
