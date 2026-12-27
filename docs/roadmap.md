@@ -33,7 +33,6 @@ The [real-use launch plan](plans/2026-10-15-real-use-launch.md) has six phases. 
 - Finish activating the read-only connected-assistant channel. v2.6.0 released it switched off. Gates G0 to G5 of the [activation runbook](release/assistant-access-activation.md) passed between 2026-11-27 and 2026-12-04, so the hook, the OAuth server and the endpoint (`ASSISTANT_ACCESS=on`) are on in production. G6, the Claude pilot, started on 2026-12-04 and was paused on 2026-12-08 before any pilot check ran; the Claude client is disabled, so no assistant can connect. The synthetic pilot household was due for removal by 2026-12-18 and was still published on 2026-12-22. G6 and G7 remain, and each gate needs its own owner authorization. The plan is `plans/2026-11-25-read-only-mcp.md`.
 
 - Repair the two accepted S3 issues of [v2.7.0](../CHANGELOG.md#270---2026-12-27): let a host recover when the agent stops partway through a decision, and offer a retry when the database fails before the agent starts.
-- Align `@modelcontextprotocol/server` in `package.json` (2.4.0) with the override that installs 2.3.0.
 
 ## Deliberately deferred
 

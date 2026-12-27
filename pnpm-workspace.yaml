@@ -59,6 +59,6 @@ overrides:
   # published to npm. semver: GHSA-rfgr-cjwv-66j6, under next (2026-12-27).
   "vite@8": 8.2.6
   "semver@6": 6.3.2
-  "@modelcontextprotocol/server@2": 2.3.0
+  "@modelcontextprotocol/server@2": 2.6.0
   "zod@4": 4.6.7
   "body-parser@2": 2.4.0
