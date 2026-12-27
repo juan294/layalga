@@ -189,7 +189,13 @@ where d.id = :'decision_id'::uuid
 order by run.started_at;
 ```
 
-Compare the visit with the answer. When the booking already matches, tell the host that nothing more is needed. When it does not, ask the guest to send the change again and check the result of the new run. Do not clear `applied_run_id` or restart the run, because that can apply the answer twice. The card stays on **Today** until the visit is cancelled.
+The query lists every later answer run in the same conversation, so a row can belong to another decision. Compare the visit with the answer:
+
+- When the booking already matches, tell the host that nothing more is needed.
+- When it does not match, ask the guest to send the change again in different words. An identical request for an unchanged visit returns the old run and starts nothing.
+- When the new run fails too, the conversation is still paused on the old question and rejects new messages. The host must cancel the invitation and create a new one. This also cancels its visit and releases the rooms, so agree on it with the host first.
+
+Do not clear `applied_run_id` or restart the run, because that can apply the answer twice. The card stays on **Today** until the invitation is cancelled. The expiry of a hold does not remove it.
 
 ## Inspect guest delivery without duplicating a send
 
