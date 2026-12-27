@@ -222,6 +222,72 @@ describe("recordHostDecision", () => {
     expect(await cards()).toMatchObject([{ recovery: { status: "review" } }]);
   });
 
+  // Retention empties a finished run after 30 days. The guest can change the
+  // same visit later, in the same session.
+  async function ageAndRedact(runId: string) {
+    await db`update pending_decisions set created_at=now()-interval '32 days' where home_id=${household.homeId}`;
+    await db`update runs set started_at=now()-interval '31 days',finished_at=now()-interval '31 days' where id=${runId}`;
+    await db`select private.apply_data_retention(now())`;
+    const [run] = await db`select payload,result from runs where id=${runId}`;
+    expect(run).toEqual({ payload: {}, result: null });
+  }
+
+  it("processes a new answer after retention empties an older run", async () => {
+    await recordHostDecision(db, answer());
+    const old = await submit("en");
+    await db`update runs set status='completed' where id=${old.runId}`;
+    await db`update pending_decisions set applied_run_id=${old.runId} where id=${decisionId}`;
+    await db`insert into audit_events(home_id,run_id,actor,kind,payload) values(${household.homeId},${old.runId},'agent','decision_applied',${db.json({ pendingDecisionId: decisionId })})`;
+    await ageAndRedact(old.runId);
+
+    const [later] = await db<{ id: string }[]>`
+      insert into pending_decisions(home_id,run_id,agent_session_id,interrupt_id,interrupt_name,reason)
+      select home_id,run_id,agent_session_id,'interrupt-2',interrupt_name,reason from pending_decisions where id=${decisionId}
+      returning id`;
+    await recordHostDecision(db, { ...answer(), decisionId: later!.id });
+    expect(await cards()).toMatchObject([{ recovery: { status: "retry" } }]);
+    const next = await submit("en", "Welcome", "interrupt-2");
+    expect(next.runId).not.toBe(old.runId);
+    expect(await cards()).toMatchObject([
+      { recovery: { status: "active", runId: next.runId } },
+    ]);
+
+    const [claim] = await db<{ token: string }[]>`
+      update runs set status='running',queue_claim_token=gen_random_uuid(),deadline_at=now()+interval '1 minute'
+      where id=${next.runId} returning queue_claim_token as token`;
+    const claimed = await transitionResume(
+      db,
+      {
+        task: "resume",
+        homeId: household.homeId,
+        sessionId,
+        locale: "en",
+        responses: [
+          {
+            interruptId: "interrupt-2",
+            response: {
+              approved: true,
+              hostId: household.hostIds[0]!,
+              note: "Welcome",
+            },
+          },
+        ],
+      },
+      { id: next.runId, claimToken: claim!.token },
+      "claim",
+    );
+    expect(claimed).toMatchObject([{ id: later!.id }]);
+  });
+
+  it("still reviews an answer that an emptied run could have contained", async () => {
+    await recordHostDecision(db, answer());
+    const [run] = await db<{ id: string }[]>`
+      insert into runs(home_id,session_id,task,payload,status) values(${household.homeId},${sessionId},'resume','{"unknown":1}','failed') returning id`;
+    await ageAndRedact(run!.id);
+    expect(await cards()).toMatchObject([{ recovery: { status: "review" } }]);
+    await expect(submit()).rejects.toThrow("review");
+  });
+
   it("keeps different interrupts in one session independent", async () => {
     await recordHostDecision(db, answer());
     await db`insert into pending_decisions(home_id,run_id,agent_session_id,interrupt_id,interrupt_name,reason,status,decided_by_host_id,note)

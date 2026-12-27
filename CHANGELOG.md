@@ -8,19 +8,20 @@ All notable changes to L’Ayalga are documented in this file.
 
 Faster stay searches, recovery after a lost connection or a lost reply, safer host email alerts and security updates. Three migrations, which only add columns and allowed status values: `20261226000100_guest_verification_recovery.sql`, `20261226000200_host_ping_attempts.sql` and `20261226000300_run_dispatch_time.sql`. Apply them before the web app deploys. The AgentCore bundle changes, so this release deploys it.
 
-Older versions run on the new schema but do not continue the new email retry states. After a rollback, a host alert that waited for a retry is not sent; the item stays visible on **Today**.
+Effects of the upgrade: a saved decision that v2.6.0 shows with a retry button changes to a review when its run failed before the upgrade, and a host alert that v2.6.0 left as failed or sending is not sent again. Both stay visible on **Today**. Older versions run on the new schema but do not continue the new email retry states, so after a rollback a host alert that waited for a retry is not sent.
 
 ### Added
 
 - **Check result** after a lost reply. A guest who confirms an email address or cancels, and a host who creates a calendar link, can ask the open page what was saved. The check never repeats the action. Guests can check for 15 minutes. A host gets the same private calendar link while the page stays open.
-- A host can retry their own saved decision when its processing never started, up to three attempts. Other hosts see its progress. When the result is unclear, the card gives a reference and asks for a review instead of offering a retry.
-- A **Connection lost** page in English and Spanish for browsers that opened the site before. A small service worker (`/connection.js`) serves it only when a page cannot load. It stores no pages and sends nothing when the connection returns. An unsent draft is still lost on reload.
+- A host can retry their own saved decision when its processing never started, up to three attempts. Other hosts see its progress. When the agent had already started, or the result is unclear, the card gives a reference and asks for a review instead of offering a retry. v2.6.0 offered a retry there, which could repeat work.
+- A **Connection lost** page in English and Spanish for browsers that opened the site before. It covers the main guest and host pages, not links with extra parameters, run status pages or the review page that alert emails open. A small service worker (`/connection.js`) serves it only when a page cannot load. It stores no pages and sends nothing when the connection returns. An unsent draft is still lost on reload.
 - **Today** warns a host when an alert email may not have arrived.
 
 ### Changed
 
 - A repeat stay search sends only the new dates and guest counts, not the previous answer. In a local test on a slow connection, a search after 90 results uploaded 1,000 bytes instead of 59,053 and answered in 0.3 seconds instead of 2.1. A search after 90 results with long room descriptions failed before and now works.
-- Forms keep the entered text when a save is slow or fails. After ten seconds they offer a way to check the saved record in a new tab.
+- Forms keep the entered text when a save is slow or fails, except the note on a decision after a lost reply. After ten seconds they offer a way to check the saved record in a new tab.
+- Applying or dismissing a room proposal that no longer changes anything shows a conflict instead of a success message.
 - Invitation pages load one seasonal picture instead of four, and **My visits** needs 5 database statements instead of up to 305 for 100 invitations.
 - Host alert emails are tried again after 5 minutes and then after 10 more, at most three attempts, and only when the provider did not accept the message. When the provider may have accepted it, there is no automatic retry, so a host does not get the same alert twice. The sender checks the email setting, the address and the request again just before it sends.
 - Waiting agent work no longer stays behind two older runs that cannot start: the queue selects the same run at most once every 30 seconds.
@@ -30,9 +31,9 @@ Older versions run on the new schema but do not continue the new email retry sta
 ### Fixed
 
 - A worker that lost its lease on a run no longer releases the host decision, or fails the scheduled job, that the new owner of the run holds.
-- A run that fails its authority check, before the agent starts, now releases its host decision or scheduled job at once.
+- A run that fails its authority check, before the agent starts, now releases its scheduled job, or a host decision that it already held, at once.
 - A reminder job and its agent run are now linked in one transaction, so a run cannot start before its job knows about it.
-- A temporary fault or rate limit in the sign-in service no longer looks like a sign-out.
+- On host pages and in the stay conversation, a temporary fault or rate limit in the sign-in service no longer looks like a sign-out. Other guest pages can still ask for sign-in during such a fault.
 - A guest action applies only to the invitation shown on the page, also when another tab opened a different invitation.
 - The seasonal picture follows the household's date, not the server's time zone.
 

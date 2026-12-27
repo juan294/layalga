@@ -26,6 +26,8 @@ interface ResumeRun {
   status: "queued" | "running" | "completed" | "failed" | "interrupted";
   request_attempt_count: number;
   not_invoked: boolean;
+  /** For a run emptied by retention: interrupts that were raised after it started. */
+  later_interrupts: string[] | null;
 }
 
 /** One read for all visible sessions. Admission takes run locks before decision locks. */
@@ -49,7 +51,11 @@ export async function readResumeEvidence(
   const keys = variants.flatMap((map) => [...map.keys()]);
   const rows = await sql<ResumeRun[]>`
     select id, task, session_id, intent_key, payload, status, request_attempt_count,
-      result @> '{"resume_not_invoked":true}'::jsonb and execution_attempt_count=1 as not_invoked
+      result @> '{"resume_not_invoked":true}'::jsonb and execution_attempt_count=1 as not_invoked,
+      case when payload='{}'::jsonb and status in ('completed','failed') then array(
+        select d.interrupt_id from public.pending_decisions d
+        where d.home_id=runs.home_id and d.agent_session_id=runs.session_id and d.created_at>runs.started_at
+      ) end as later_interrupts
     from public.runs where home_id=${homeId} and
       ((task='resume' and session_id=any(${sessions}::text[])) or intent_key=any(${keys}::text[]))
     order by id ${lock ? sql`for update` : sql``}
@@ -111,6 +117,15 @@ function resumeEvidence(
       Object.keys(run.payload).length
     )
       return { status: "review" };
+    // Retention removed the responses. A run that started before every decision
+    // in this answer cannot contain it.
+    else if (
+      !variant &&
+      input.responses.every(({ interruptId }) =>
+        run.later_interrupts?.includes(interruptId),
+      )
+    )
+      continue;
     if (!variant || match) return { status: "review" };
     match = { run, task: variant };
   }

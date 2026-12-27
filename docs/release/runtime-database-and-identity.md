@@ -163,6 +163,34 @@ returning id, status, available_at;
 
 The statement must return exactly one row. The next cron invocation can claim the job. Notification uniqueness prevents duplicate in-app rows. This procedure is for `scheduled_jobs`, not an instruction to replay external-email attempts.
 
+## Inspect a saved decision that needs review
+
+**Today** asks for a review when the system cannot prove that a saved answer was never processed, for example after the agent started and then failed. The card shows a decision reference. The app does not retry these answers, because the agent may already have changed the booking.
+
+Use an operator database session to read the decision, its runs and the current visit. This query changes nothing:
+
+```sql
+select d.status as answer, d.decided_at, d.application_error,
+  run.id as run_id, run.status as run_status, run.started_at, run.finished_at,
+  visit.id as visit_id, visit.status as visit_status, visit.stay,
+  exists (
+    select 1 from public.audit_events a
+    where a.home_id = d.home_id and a.kind = 'decision_applied'
+      and a.payload->>'pendingDecisionId' = d.id::text
+  ) as applied
+from public.pending_decisions d
+left join public.runs run
+  on run.home_id = d.home_id and run.session_id = d.agent_session_id
+  and run.task = 'resume' and run.started_at >= d.created_at
+left join public.visits visit
+  on visit.home_id = d.home_id
+  and 'inv_' || visit.invitation_id::text = d.agent_session_id
+where d.id = :'decision_id'::uuid
+order by run.started_at;
+```
+
+Compare the visit with the answer. When the booking already matches, tell the host that nothing more is needed. When it does not, ask the guest to send the change again and check the result of the new run. Do not clear `applied_run_id` or restart the run, because that can apply the answer twice. The card stays on **Today** until the visit is cancelled.
+
 ## Inspect guest delivery without duplicating a send
 
 The host panel reports per-visit contact/delivery state separately from reply state. `sent` means the provider accepted a send; it does not prove inbox delivery. `unknown` means a send reached authorization but no reliable provider outcome was recorded. Inspect the exact outbox source and its `guest_email_attempts` receipts through an authorized operator connection without printing contact addresses or capabilities. Never reset an authorized/unknown attempt to queued merely to clear the panel. The dispatcher recovers accepted receipts without resending and reclaims expired claims only when they never reached authorization.
